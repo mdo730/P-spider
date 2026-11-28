@@ -10,7 +10,7 @@ import {
 import { Button, Dropdown, MenuProps } from 'antd';
 import clsx from 'clsx';
 import React, { useState } from 'react';
-import { LauncherTag } from '../../stores/launcher';
+import { LauncherDragPayload, LauncherTag } from '../../stores/launcher';
 
 export const LAUNCHER_ALL_ID = 'all';
 export const LAUNCHER_UNCLASSIFIED_ID = 'unclassified';
@@ -24,12 +24,26 @@ interface Props {
     unclassified: number;
     byId: Record<string, number>;
   };
+  /** 正在拖动的启动项或标签 */
+  dragPayload: LauncherDragPayload | null;
+  /** 标签拖到某一行的位置提示 */
+  tagDropTarget: {
+    id: string;
+    mode: 'before' | 'after' | 'child';
+    invalid?: boolean;
+  } | null;
+  /** 启动项正悬停在这个标签上 */
+  entryOverTagId: string | null;
+  /** 标签正悬停在“移到根级”区域 */
+  rootDropActive: boolean;
+  /** 按下标签行：由页面统一处理 pointer 拖动 */
+  onTagPointerDown: (event: React.PointerEvent, tag: LauncherTag) => void;
   onAddRoot: () => void;
   onAddChild: (parent: LauncherTag) => void;
   onRename: (tag: LauncherTag) => void;
   onRemove: (tag: LauncherTag) => void;
-  /** 把正在拖动的启动项放到该标签下 */
-  onDropEntry: (tagId: string) => void;
+  /** 侧栏顶部插槽（启动器库切换器等） */
+  header?: React.ReactNode;
 }
 
 /** 启动器标签树：层级结构与本地库标签栏一致的视觉风格 */
@@ -38,11 +52,16 @@ export const LauncherTagSidebar: React.FC<Props> = ({
   selectedId,
   onSelect,
   counts,
+  dragPayload,
+  tagDropTarget,
+  entryOverTagId,
+  rootDropActive,
+  onTagPointerDown,
   onAddRoot,
   onAddChild,
   onRename,
   onRemove,
-  onDropEntry,
+  header,
 }) => {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
@@ -65,6 +84,7 @@ export const LauncherTagSidebar: React.FC<Props> = ({
       .map((tag) => {
         const children = tags.filter((t) => t.parentId === tag.id);
         const isCollapsed = collapsed.has(tag.id);
+        const drop = tagDropTarget?.id === tag.id ? tagDropTarget : null;
         return (
           <li key={tag.id}>
             <TagRow
@@ -74,12 +94,18 @@ export const LauncherTagSidebar: React.FC<Props> = ({
               active={selectedId === tag.id}
               hasChildren={children.length > 0}
               collapsed={isCollapsed}
+              dragging={
+                dragPayload?.kind === 'tag' && dragPayload.id === tag.id
+              }
+              dropMode={drop?.mode ?? null}
+              dropInvalid={drop?.invalid === true}
+              entryOver={entryOverTagId === tag.id}
+              onPointerDown={(e) => onTagPointerDown(e, tag)}
               onToggle={() => toggle(tag.id)}
               onSelect={() => onSelect(tag.id)}
               onAddChild={() => onAddChild(tag)}
               onRename={() => onRename(tag)}
               onRemove={() => onRemove(tag)}
-              onDropEntry={() => onDropEntry(tag.id)}
             />
             {!isCollapsed && children.length > 0 && (
               <ul>{renderTags(tag.id, depth + 1)}</ul>
@@ -93,6 +119,7 @@ export const LauncherTagSidebar: React.FC<Props> = ({
       aria-label="标签树"
       className="w-56 shrink-0 flex flex-col bg-white border-[1px] border-gray-200 rounded-md overflow-hidden"
     >
+      {header}
       <div className="px-3 py-2 border-b-[1px] border-gray-100 text-xs text-gray-400">
         标签树
       </div>
@@ -123,6 +150,19 @@ export const LauncherTagSidebar: React.FC<Props> = ({
         ) : (
           <li className="px-3 py-1 text-xs text-gray-300">暂无标签</li>
         )}
+        {dragPayload?.kind === 'tag' && (
+          <li
+            data-launcher-root-drop
+            className={clsx(
+              'mx-2 mt-2 rounded border border-dashed px-2 py-1.5 text-center text-xs',
+              rootDropActive
+                ? 'border-ant-color-primary bg-ant-color-primary-bg text-ant-color-primary'
+                : 'border-gray-200 text-gray-400',
+            )}
+          >
+            拖到这里移到根级
+          </li>
+        )}
       </ul>
       <div className="p-3 border-t-[1px] border-gray-100">
         <Button block icon={<PlusOutlined />} onClick={onAddRoot}>
@@ -140,12 +180,16 @@ interface TagRowProps {
   active: boolean;
   hasChildren: boolean;
   collapsed: boolean;
+  dragging: boolean;
+  dropMode: 'before' | 'after' | 'child' | null;
+  dropInvalid: boolean;
+  entryOver: boolean;
+  onPointerDown: React.PointerEventHandler<HTMLDivElement>;
   onToggle: () => void;
   onSelect: () => void;
   onAddChild: () => void;
   onRename: () => void;
   onRemove: () => void;
-  onDropEntry: () => void;
 }
 
 const TagRow: React.FC<TagRowProps> = ({
@@ -155,14 +199,17 @@ const TagRow: React.FC<TagRowProps> = ({
   active,
   hasChildren,
   collapsed,
+  dragging,
+  dropMode,
+  dropInvalid,
+  entryOver,
+  onPointerDown,
   onToggle,
   onSelect,
   onAddChild,
   onRename,
   onRemove,
-  onDropEntry,
 }) => {
-  const [dragOver, setDragOver] = useState(false);
   const menu: MenuProps = {
     items: [
       { key: 'child', label: '新建子标签', icon: <PlusOutlined /> },
@@ -191,28 +238,29 @@ const TagRow: React.FC<TagRowProps> = ({
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onSelect();
       }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'link';
-        if (!dragOver) setDragOver(true);
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setDragOver(false);
-        onDropEntry();
+      onPointerDown={(e) => {
+        if ((e.target as HTMLElement).closest('button')) return;
+        onPointerDown(e);
       }}
       style={{ paddingLeft: 12 + depth * 14 }}
       className={clsx(
-        'group w-full flex items-center pr-2 py-2 text-sm transition-colors cursor-pointer',
-        dragOver
-          ? 'bg-ant-color-primary-bg text-ant-color-primary ring-1 ring-inset ring-ant-color-primary'
-          : active
-            ? 'bg-ant-color-primary-bg text-ant-color-primary'
-            : 'hover:bg-gray-50 text-gray-700',
+        'group relative w-full flex items-center pr-2 py-2 text-sm transition-colors cursor-grab select-none active:cursor-grabbing',
+        dragging && 'opacity-40',
+        dropInvalid
+          ? 'bg-red-50 text-red-500 ring-1 ring-inset ring-red-300'
+          : dropMode === 'child' || entryOver
+            ? 'bg-ant-color-primary-bg text-ant-color-primary ring-1 ring-inset ring-ant-color-primary'
+            : active
+              ? 'bg-ant-color-primary-bg text-ant-color-primary'
+              : 'hover:bg-gray-50 text-gray-700',
       )}
     >
+      {(dropMode === 'before' || dropMode === 'after') && (
+        <span
+          className="pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-ant-color-primary"
+          style={dropMode === 'before' ? { top: 0 } : { bottom: 0 }}
+        />
+      )}
       <button
         type="button"
         aria-label={collapsed ? '展开' : '折叠'}

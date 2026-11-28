@@ -15,8 +15,7 @@ interface RemoteThumbProps {
 }
 
 /**
- * 经 Rust 直连（绕过 webview 系统代理）拉取缩略图，转 blob URL 显示。
- * 解决 webview 加载 img.pawchive.pw 走 Clash 代理慢/失败导致裂图的问题。
+ * 经 Rust 后端拉取缩略图（按应用代理设置），转 blob URL 显示。
  * 进入视口才发起请求（懒加载，控制并发）。
  */
 export const RemoteThumb: React.FC<RemoteThumbProps> = React.memo(
@@ -60,7 +59,7 @@ export const RemoteThumb: React.FC<RemoteThumbProps> = React.memo(
             method: 'GET',
             url: src,
             responseType: 'binary',
-            bypassProxy: true,
+            bypassProxy: false,
             maxRetry: 1,
           });
           const bytes = res.body as number[];

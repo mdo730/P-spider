@@ -42,7 +42,7 @@ async function resolvePawchiveCreator(
     method: 'GET',
     responseType: 'json',
     url: `${API_ROOT}/${service}/user/${userId}/profile`,
-    bypassProxy: true,
+    bypassProxy: false,
     maxRetry: 3,
   });
   if (resp.status >= 400) {
@@ -70,7 +70,7 @@ const PAWCHIVE_CONFIG: ArchiverAdapterConfig = {
   siteRoot: SITE_ROOT,
   offsetParam: 'o',
   offsetStep: 50,
-  bypassProxy: true,
+  bypassProxy: false,
   maxRetry: 3,
   resolveCreatorByIdentifier: resolvePawchiveCreator,
 };
@@ -90,7 +90,7 @@ export async function fetchPawchivePost(
     method: 'GET',
     responseType: 'json',
     url: `${API_ROOT}/${service}/user/${userId}/post/${postId}`,
-    bypassProxy: true,
+    bypassProxy: false,
     maxRetry: 3,
   });
   if (resp.status >= 400) {

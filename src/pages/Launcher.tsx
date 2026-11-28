@@ -8,8 +8,18 @@ import {
   LeftOutlined,
   RightOutlined,
   SearchOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
-import { App, Button, Dropdown, Empty, Input, MenuProps, Modal } from 'antd';
+import {
+  App,
+  Button,
+  Dropdown,
+  Empty,
+  Input,
+  MenuProps,
+  Modal,
+  Select,
+} from 'antd';
 import { dialog, fs, invoke } from '@tauri-apps/api';
 import { getCurrent } from '@tauri-apps/api/window';
 import clsx from 'clsx';
@@ -29,6 +39,7 @@ import {
   LauncherTagSidebar,
 } from '../components/launcher/LauncherTagSidebar';
 import {
+  LauncherDragPayload,
   LauncherEntry,
   LauncherEntryKind,
   LauncherTag,
@@ -38,6 +49,17 @@ import {
 import { DropTarget, hitTestTarget, isTauri } from '../utils/drop-target';
 import { cacheImageFile } from '../utils/image-cache';
 import { showInFolder } from '../utils/shell';
+
+export type LauncherDropTarget =
+  | { kind: 'entry'; id: string }
+  | { kind: 'tagEntry'; id: string }
+  | {
+      kind: 'tag';
+      id: string;
+      mode: 'before' | 'after' | 'child';
+      invalid?: boolean;
+    }
+  | { kind: 'root' };
 
 type TagEditState =
   | { mode: 'create'; parentId: string | null }
@@ -83,6 +105,12 @@ export const LauncherPage: React.FC = () => {
   const { message, modal } = App.useApp();
   const entries = useLauncherStore((s) => s.entries);
   const tags = useLauncherStore((s) => s.tags);
+  const libraries = useLauncherStore((s) => s.libraries);
+  const activeLibraryId = useLauncherStore((s) => s.activeLibraryId);
+  const setActiveLibrary = useLauncherStore((s) => s.setActiveLibrary);
+  const addLibrary = useLauncherStore((s) => s.addLibrary);
+  const renameLibrary = useLauncherStore((s) => s.renameLibrary);
+  const removeLibrary = useLauncherStore((s) => s.removeLibrary);
   const addEntry = useLauncherStore((s) => s.addEntry);
   const updateEntry = useLauncherStore((s) => s.updateEntry);
   const setEntryTags = useLauncherStore((s) => s.setEntryTags);
@@ -90,6 +118,7 @@ export const LauncherPage: React.FC = () => {
   const moveEntry = useLauncherStore((s) => s.moveEntry);
   const addTag = useLauncherStore((s) => s.addTag);
   const renameTag = useLauncherStore((s) => s.renameTag);
+  const moveTag = useLauncherStore((s) => s.moveTag);
   const removeTag = useLauncherStore((s) => s.removeTag);
 
   const [selectedTagId, setSelectedTagId] = useState(LAUNCHER_ALL_ID);
@@ -99,12 +128,170 @@ export const LauncherPage: React.FC = () => {
   const [editEntry, setEditEntry] = useState<LauncherEntry | null>(null);
   const [tagEdit, setTagEdit] = useState<TagEditState | null>(null);
   const [tagName, setTagName] = useState('');
-  const [dragId, setDragId] = useState<string | null>(null);
+  const [libManageOpen, setLibManageOpen] = useState(false);
+  const [newLibName, setNewLibName] = useState('');
   const selectedTagRef = useRef(selectedTagId);
   selectedTagRef.current = selectedTagId;
   const hoverTagRef = useRef<string | null>(null);
   const hoverDropTargetRef = useRef<DropTarget | null>(null);
   const [iconHoverEntryId, setIconHoverEntryId] = useState<string | null>(null);
+
+  /** 当前库的启动项 / 标签（各库互相独立） */
+  const activeEntries = useMemo(
+    () => entries.filter((e) => e.libraryId === activeLibraryId),
+    [entries, activeLibraryId],
+  );
+  const activeTags = useMemo(
+    () => tags.filter((t) => t.libraryId === activeLibraryId),
+    [tags, activeLibraryId],
+  );
+
+  // 切库后回到「全部」，避免停在上一个库的标签上
+  useEffect(() => {
+    setSelectedTagId(LAUNCHER_ALL_ID);
+  }, [activeLibraryId]);
+
+  // ---- 内部拖动（pointer 事件）：启动项排序 / 拖进标签；标签排序 / 拖成子标签 ----
+  const dragSessionRef = useRef<{
+    payload: LauncherDragPayload;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [dragUi, setDragUi] = useState<{
+    payload: LauncherDragPayload;
+    target: LauncherDropTarget | null;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const beginDrag = (
+    payload: LauncherDragPayload,
+    event: React.PointerEvent,
+  ) => {
+    if (event.button !== 0) return;
+    dragSessionRef.current = {
+      payload,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+    };
+  };
+
+  useEffect(() => {
+    const hitTest = (
+      x: number,
+      y: number,
+      payload: LauncherDragPayload,
+    ): LauncherDropTarget | null => {
+      const el = document.elementFromPoint(x, y) as HTMLElement | null;
+      if (!el) return null;
+      if (el.closest('[data-launcher-root-drop]')) {
+        return payload.kind === 'tag' ? { kind: 'root' } : null;
+      }
+      const tagEl = el.closest('[data-launcher-tag-id]') as HTMLElement | null;
+      if (tagEl) {
+        const id = tagEl.getAttribute('data-launcher-tag-id') || '';
+        if (id === LAUNCHER_ALL_ID || id === LAUNCHER_UNCLASSIFIED_ID) {
+          return null;
+        }
+        if (payload.kind === 'entry') return { kind: 'tagEntry', id };
+        if (id === payload.id) return null;
+        const tag = tags.find((t) => t.id === id);
+        if (!tag) return null;
+        const family = tags.filter((t) => t.libraryId === tag.libraryId);
+        if (collectTagSubtree(family, payload.id).has(id)) {
+          return { kind: 'tag', id, mode: 'child', invalid: true };
+        }
+        const rect = tagEl.getBoundingClientRect();
+        const ratio = (y - rect.top) / rect.height;
+        return {
+          kind: 'tag',
+          id,
+          mode: ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'child',
+        };
+      }
+      const entryEl = el.closest(
+        '[data-launcher-entry-id]',
+      ) as HTMLElement | null;
+      if (entryEl && payload.kind === 'entry') {
+        const id = entryEl.getAttribute('data-launcher-entry-id') || '';
+        if (id && id !== payload.id) return { kind: 'entry', id };
+      }
+      return null;
+    };
+
+    const performDrop = (
+      payload: LauncherDragPayload,
+      target: LauncherDropTarget | null,
+    ) => {
+      if (!target) return;
+      if (payload.kind === 'entry') {
+        const entry = entries.find((e) => e.id === payload.id);
+        if (!entry) return;
+        if (target.kind === 'tagEntry') {
+          if (!entry.tagIds.includes(target.id)) {
+            setEntryTags(entry.id, [...entry.tagIds, target.id]);
+          }
+        } else if (target.kind === 'entry') {
+          moveEntry(entry.id, target.id);
+        }
+        return;
+      }
+      if (target.kind === 'root') moveTag(payload.id, null, 'root');
+      else if (target.kind === 'tag' && !target.invalid) {
+        moveTag(payload.id, target.id, target.mode);
+      }
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      if (!session.active) {
+        const dist = Math.hypot(
+          event.clientX - session.startX,
+          event.clientY - session.startY,
+        );
+        if (dist < 6) return;
+        session.active = true;
+      }
+      if (event.cancelable) event.preventDefault();
+      const target = hitTest(event.clientX, event.clientY, session.payload);
+      setDragUi({
+        payload: session.payload,
+        target,
+        x: event.clientX,
+        y: event.clientY,
+      });
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      dragSessionRef.current = null;
+      if (!session.active) {
+        setDragUi(null);
+        return;
+      }
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+      const target = hitTest(event.clientX, event.clientY, session.payload);
+      setDragUi(null);
+      performDrop(session.payload, target);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+    };
+  }, [entries, tags, moveEntry, moveTag, setEntryTags]);
 
   // 外部文件拖拽时 DOM dragover 不一定触发，这里能记到就记；最终还有光标命中兜底
   useEffect(() => {
@@ -125,35 +312,38 @@ export const LauncherPage: React.FC = () => {
     };
   }, []);
 
-  const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
+  const tagById = useMemo(
+    () => new Map(activeTags.map((t) => [t.id, t])),
+    [activeTags],
+  );
 
   const subtreeMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
-    for (const tag of tags) {
-      map.set(tag.id, collectTagSubtree(tags, tag.id));
+    for (const tag of activeTags) {
+      map.set(tag.id, collectTagSubtree(activeTags, tag.id));
     }
     return map;
-  }, [tags]);
+  }, [activeTags]);
 
   const sortedEntries = useMemo(
-    () => [...entries].sort((a, b) => a.order - b.order),
-    [entries],
+    () => [...activeEntries].sort((a, b) => a.order - b.order),
+    [activeEntries],
   );
 
   const counts = useMemo(() => {
     const byId: Record<string, number> = {};
-    for (const tag of tags) {
+    for (const tag of activeTags) {
       const subtree = subtreeMap.get(tag.id) || new Set([tag.id]);
-      byId[tag.id] = entries.filter((e) =>
+      byId[tag.id] = activeEntries.filter((e) =>
         e.tagIds.some((id) => subtree.has(id)),
       ).length;
     }
     return {
-      all: entries.length,
-      unclassified: entries.filter((e) => e.tagIds.length === 0).length,
+      all: activeEntries.length,
+      unclassified: activeEntries.filter((e) => e.tagIds.length === 0).length,
       byId,
     };
-  }, [entries, tags, subtreeMap]);
+  }, [activeEntries, activeTags, subtreeMap]);
 
   const filtered = useMemo(() => {
     let list = sortedEntries;
@@ -428,28 +618,91 @@ export const LauncherPage: React.FC = () => {
     });
   };
 
+  const confirmAddLibrary = () => {
+    const name = newLibName.trim();
+    if (!name) {
+      message.error('库名不能为空');
+      return;
+    }
+    try {
+      addLibrary(name);
+      setNewLibName('');
+      setSelectedTagId(LAUNCHER_ALL_ID);
+      setSelectedEntryId(null);
+    } catch (err: unknown) {
+      message.error(getErrorMessage(err) || '新建库失败');
+    }
+  };
+
+  const confirmRemoveLibrary = (id: string, name: string) => {
+    if (libraries.length <= 1) return;
+    modal.confirm({
+      title: `删除启动器库「${name}」？`,
+      content:
+        '会同时删除该库里的启动项和标签配置，但不会删除磁盘上的程序或文件夹。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => {
+        removeLibrary(id);
+        setSelectedTagId(LAUNCHER_ALL_ID);
+        setSelectedEntryId(null);
+      },
+    });
+  };
+
+  const librarySwitcher = (
+    <div className="flex items-center gap-1 px-2 py-2 border-b-[1px] border-gray-100">
+      <Select
+        size="small"
+        className="flex-1 min-w-0"
+        value={activeLibraryId}
+        onChange={(id) => setActiveLibrary(id)}
+        options={libraries.map((l) => ({ value: l.id, label: l.name }))}
+      />
+      <Button
+        size="small"
+        icon={<SettingOutlined />}
+        title="管理启动器库"
+        onClick={() => setLibManageOpen(true)}
+      />
+    </div>
+  );
+
+  const dragGhostName = dragUi
+    ? dragUi.payload.kind === 'entry'
+      ? entries.find((e) => e.id === dragUi.payload.id)?.name
+      : tags.find((t) => t.id === dragUi.payload.id)?.name
+    : undefined;
+  const dropTarget = dragUi?.target ?? null;
+
   return (
     <div className="flex flex-col h-screen">
       <PageHeader />
       <div className="flex-1 min-h-0 flex gap-2 pb-4">
         {!sidebarCollapsed && (
           <LauncherTagSidebar
-            tags={tags}
+            tags={activeTags}
             selectedId={selectedTagId}
-            onSelect={(id) => setSelectedTagId(id)}
+            onSelect={(id) => {
+              if (suppressClickRef.current) return;
+              setSelectedTagId(id);
+            }}
             counts={counts}
+            header={librarySwitcher}
+            dragPayload={dragUi?.payload ?? null}
+            tagDropTarget={dropTarget?.kind === 'tag' ? dropTarget : null}
+            entryOverTagId={
+              dropTarget?.kind === 'tagEntry' ? dropTarget.id : null
+            }
+            rootDropActive={dropTarget?.kind === 'root'}
+            onTagPointerDown={(event, tag) =>
+              beginDrag({ kind: 'tag', id: tag.id }, event)
+            }
             onAddRoot={() => openCreateTag(null)}
             onAddChild={(tag) => openCreateTag(tag.id)}
             onRename={openRenameTag}
             onRemove={confirmRemoveTag}
-            onDropEntry={(tagId) => {
-              if (!dragId) return;
-              const entry = entries.find((e) => e.id === dragId);
-              if (entry && !entry.tagIds.includes(tagId)) {
-                setEntryTags(entry.id, [...entry.tagIds, tagId]);
-              }
-              setDragId(null);
-            }}
           />
         )}
         <button
@@ -475,8 +728,8 @@ export const LauncherPage: React.FC = () => {
               className="w-56"
             />
             <span className="text-sm text-gray-400">
-              共 {entries.length} 个
-              {filtered.length !== entries.length
+              共 {activeEntries.length} 个
+              {filtered.length !== activeEntries.length
                 ? ` · 当前 ${filtered.length} 个`
                 : ''}
             </span>
@@ -497,7 +750,7 @@ export const LauncherPage: React.FC = () => {
               <Empty
                 className="mt-16"
                 description={
-                  entries.length === 0
+                  activeEntries.length === 0
                     ? '还没有启动项，点右上角「添加应用 / 添加文件夹」，或直接拖入 exe / .lnk / .url'
                     : '没有匹配的启动项'
                 }
@@ -508,33 +761,27 @@ export const LauncherPage: React.FC = () => {
                   <EntryCard
                     key={entry.id}
                     entry={entry}
-                    tags={tags}
+                    tags={activeTags}
                     selected={selectedEntryId === entry.id}
-                    dragging={dragId === entry.id}
+                    dragging={
+                      dragUi?.payload.kind === 'entry' &&
+                      dragUi.payload.id === entry.id
+                    }
+                    dropBefore={
+                      dropTarget?.kind === 'entry' && dropTarget.id === entry.id
+                    }
                     iconHover={iconHoverEntryId === entry.id}
-                    onClick={() => setSelectedEntryId(entry.id)}
+                    onClick={() => {
+                      if (suppressClickRef.current) return;
+                      setSelectedEntryId(entry.id);
+                    }}
                     onLaunch={() => launch(entry)}
                     onReveal={() => reveal(entry)}
                     onEdit={() => setEditEntry(entry)}
                     onRemove={() => confirmRemoveEntry(entry)}
-                    onDragStart={(e) => {
-                      setDragId(entry.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onDragOver={(e) => {
-                      if (dragId && dragId !== entry.id) {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (dragId && dragId !== entry.id) {
-                        moveEntry(dragId, entry.id);
-                      }
-                      setDragId(null);
-                    }}
-                    onDragEnd={() => setDragId(null)}
+                    onPointerDown={(e) =>
+                      beginDrag({ kind: 'entry', id: entry.id }, e)
+                    }
                   />
                 ))}
               </ul>
@@ -546,7 +793,7 @@ export const LauncherPage: React.FC = () => {
       <EntryEditModal
         open={!!editEntry}
         entry={editEntry}
-        tags={tags}
+        tags={activeTags}
         onClose={() => setEditEntry(null)}
       />
 
@@ -573,6 +820,67 @@ export const LauncherPage: React.FC = () => {
           </p>
         )}
       </Modal>
+
+      <Modal
+        open={libManageOpen}
+        title="管理启动器库"
+        footer={null}
+        onCancel={() => setLibManageOpen(false)}
+      >
+        <div className="space-y-2">
+          {libraries.map((l) => (
+            <div key={l.id} className="flex items-center gap-2">
+              <Input
+                size="small"
+                defaultValue={l.name}
+                onBlur={(e) => renameLibrary(l.id, e.target.value)}
+                className="w-40 shrink-0"
+              />
+              <span className="min-w-0 flex-1 truncate text-xs text-gray-400">
+                {l.id === activeLibraryId
+                  ? `当前 · ${activeEntries.length} 个启动项`
+                  : `${entries.filter((e) => e.libraryId === l.id).length} 个启动项`}
+              </span>
+              <Button
+                size="small"
+                danger
+                disabled={libraries.length <= 1}
+                onClick={() => confirmRemoveLibrary(l.id, l.name)}
+              >
+                删除
+              </Button>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 border-t-[1px] border-gray-100 pt-3">
+          <div className="mb-2 text-sm text-gray-500">新建库</div>
+          <div className="flex items-center gap-2">
+            <Input
+              size="small"
+              value={newLibName}
+              placeholder="例如：项目 / 游戏"
+              onChange={(e) => setNewLibName(e.target.value)}
+              onPressEnter={confirmAddLibrary}
+            />
+            <Button size="small" type="primary" onClick={confirmAddLibrary}>
+              新建
+            </Button>
+          </div>
+        </div>
+        <div className="mt-3 text-xs text-gray-400">
+          每个库的启动项和标签相互独立；删除库只删除配置，不会删除磁盘里的文件。
+        </div>
+      </Modal>
+
+      {dragUi && (
+        <div
+          className="pointer-events-none fixed z-[9999] max-w-[16rem] truncate rounded-md bg-gray-900/85 px-2 py-1 text-xs text-white shadow-lg"
+          style={{ left: dragUi.x + 14, top: dragUi.y + 14 }}
+        >
+          {dragGhostName ||
+            (dragUi.payload.kind === 'entry' ? '启动项' : '标签')}
+        </div>
+      )}
     </div>
   );
 };
@@ -582,6 +890,8 @@ interface EntryCardProps {
   tags: LauncherTag[];
   selected: boolean;
   dragging: boolean;
+  /** 拖动到这张卡片前面 */
+  dropBefore: boolean;
   /** 图片拖到卡片上：高亮提示可设为图标 */
   iconHover: boolean;
   onClick: () => void;
@@ -589,10 +899,7 @@ interface EntryCardProps {
   onReveal: () => void;
   onEdit: () => void;
   onRemove: () => void;
-  onDragStart: React.DragEventHandler<HTMLLIElement>;
-  onDragOver: React.DragEventHandler<HTMLLIElement>;
-  onDrop: React.DragEventHandler<HTMLLIElement>;
-  onDragEnd: React.DragEventHandler<HTMLLIElement>;
+  onPointerDown: React.PointerEventHandler<HTMLLIElement>;
 }
 
 const EntryCard: React.FC<EntryCardProps> = ({
@@ -600,16 +907,14 @@ const EntryCard: React.FC<EntryCardProps> = ({
   tags,
   selected,
   dragging,
+  dropBefore,
   iconHover,
   onClick,
   onLaunch,
   onReveal,
   onEdit,
   onRemove,
-  onDragStart,
-  onDragOver,
-  onDrop,
-  onDragEnd,
+  onPointerDown,
 }) => {
   const tagNames = entry.tagIds
     .map((id) => tags.find((t) => t.id === id)?.name)
@@ -640,16 +945,12 @@ const EntryCard: React.FC<EntryCardProps> = ({
   return (
     <Dropdown trigger={['contextMenu']} menu={menu}>
       <li
-        draggable
         data-launcher-entry-id={entry.id}
         onClick={onClick}
         onDoubleClick={onLaunch}
-        onDragStart={onDragStart}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        onDragEnd={onDragEnd}
+        onPointerDown={onPointerDown}
         className={clsx(
-          'relative cursor-pointer overflow-hidden rounded-md border-[1px] bg-white transition-shadow hover:shadow-sm',
+          'relative cursor-grab select-none overflow-hidden rounded-md border-[1px] bg-white transition-shadow hover:shadow-sm active:cursor-grabbing',
           selected
             ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
             : 'border-gray-100',
@@ -658,6 +959,9 @@ const EntryCard: React.FC<EntryCardProps> = ({
         )}
         title={`${entry.name}\n${entry.path}`}
       >
+        {dropBefore && (
+          <span className="pointer-events-none absolute inset-y-0 left-0 z-20 w-0.5 bg-ant-color-primary" />
+        )}
         <div className="h-[6.5rem] w-full overflow-hidden">
           <LauncherEntryIcon entry={entry} size={40} fill />
         </div>
