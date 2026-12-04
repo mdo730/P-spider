@@ -61,6 +61,7 @@ import { showInFolder } from '../../utils/shell';
 import { useSelection } from '../../hooks/useSelection';
 import { FileGrid } from './FileGrid';
 import { FolderCover } from './FolderCover';
+import { FolderInfoBar } from './FolderInfoBar';
 import { FolderProperties } from './FolderProperties';
 import { SortSelect } from './SortSelect';
 import { VisionFilterPanel } from './VisionFilterPanel';
@@ -76,6 +77,11 @@ interface Props {
   isExternal: boolean;
   /** 最外层一级文件夹名（用于「设为文件夹缩略图」） */
   rootFolderName?: string;
+  /** 上一个/下一个一级文件夹（按当前筛选列表） */
+  hasPrevFolder?: boolean;
+  hasNextFolder?: boolean;
+  onPrevFolder?: () => void;
+  onNextFolder?: () => void;
   onOpenFolder: (folder: LibrarySubFolder) => void;
 }
 
@@ -103,6 +109,10 @@ export const FolderDetail: React.FC<Props> = ({
   rootPath,
   isExternal,
   rootFolderName,
+  hasPrevFolder,
+  hasNextFolder,
+  onPrevFolder,
+  onNextFolder,
   onOpenFolder,
 }) => {
   const { message, modal } = App.useApp();
@@ -582,9 +592,21 @@ export const FolderDetail: React.FC<Props> = ({
   const editLabel = visualEditPath
     ? visualEditPath.split(/[\\/]/).pop()
     : undefined;
+  const infoFolderName =
+    rootFolderName || dir.split(/[\\/]/).filter(Boolean).pop() || '';
 
   return (
     <div className="flex flex-col h-full">
+      {infoFolderName && (
+        <FolderInfoBar
+          rootId={rootId}
+          folderName={infoFolderName}
+          hasPrev={hasPrevFolder}
+          hasNext={hasNextFolder}
+          onPrev={onPrevFolder}
+          onNext={onNextFolder}
+        />
+      )}
       <div className="flex items-center flex-wrap gap-3 pb-2">
         <span className="text-sm text-gray-500 shrink-0 whitespace-nowrap">
           {content ? `${content.files.length} 个媒体` : '加载中…'}

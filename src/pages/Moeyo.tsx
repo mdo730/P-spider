@@ -67,6 +67,7 @@ import {
   tagCoveredSet,
 } from '../utils/library';
 import { openUrl } from '../utils/shell';
+import { ensureMediaProxy, mediaProxyUrl } from '../utils/media-proxy';
 import { handleImageMenuKey, imageMenuItems } from '../utils/image-menu';
 import { LocalThumb } from '../components/library/LocalThumb';
 import { useTextSelectionMenu } from '../hooks/useTextSelectionMenu';
@@ -75,6 +76,17 @@ interface PostDetail {
   title: string;
   contentHtml: string;
   link: string;
+}
+
+// 提前启动本地流式代理：远程图经应用代理取（moeyo 直连较慢）
+ensureMediaProxy();
+
+const MOEYO_IMG_REFERER = 'https://moeyo.com/';
+
+/** 远程图走本地流式代理（缩略图、大图预览同等处理） */
+function remoteMoeyoImage(url?: string): string | undefined {
+  if (!url || !/^https?:/i.test(url)) return url;
+  return mediaProxyUrl(url, MOEYO_IMG_REFERER);
 }
 
 // 会话级内存缓存：切走再切回 moeyo 时直接用内存列表，避免重复「读缓存→构建→同步标签→渲染」
@@ -800,12 +812,12 @@ export const MoeyoPage: React.FC = () => {
                                 />
                               ) : (
                                 <Image
-                                  src={m.thumbUrl || m.url}
+                                  src={remoteMoeyoImage(m.thumbUrl || m.url)}
                                   alt={m.fileName || ''}
                                   loading="lazy"
                                   className="object-cover w-full h-full"
                                   wrapperClassName="w-full h-full"
-                                  preview={{ src: m.url }}
+                                  preview={{ src: remoteMoeyoImage(m.url) }}
                                 />
                               )}
                             </li>
@@ -1117,7 +1129,7 @@ export const MoeyoPage: React.FC = () => {
                             />
                           ) : item.coverUrl ? (
                             <img
-                              src={item.coverUrl}
+                              src={remoteMoeyoImage(item.coverUrl)}
                               alt={item.title}
                               loading="lazy"
                               referrerPolicy="no-referrer"

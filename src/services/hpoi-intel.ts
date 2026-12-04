@@ -227,37 +227,64 @@ export async function fetchIntelFeed(
   const items: HpoiIntel[] = [];
   const blocks = html.split('<div class="hpoi-conter-left">').slice(1);
   for (const block of blocks) {
-    const idm = block.match(/href="hobby\/(\d+)"/);
+    const idm = block.match(/href="\/?hobby\/(\d+)"/);
     if (!idm) continue;
     const itemId = Number(idm[1]);
     const cover = block.match(/<img[^>]*src="([^"]+)"/)?.[1];
     const left = block.split('class="right-leioan"')[0] || '';
     const right = block.split('class="right-leioan"')[1] || '';
     const categoryName =
-      clean(left.match(/<span>([^<]+)<\/span>/)?.[1]) ||
+      clean(left.match(/<span[^>]*>([^<]+)<\/span>/)?.[1]) ||
       CATEGORY_NAME[categoryId] ||
       '';
-    const spans = [...right.matchAll(/<span>([^<]+)<\/span>/g)].map((m) =>
+    // 新版情报结构：hpoi-info-* 系列 class；旧版是裸 span/div，保留兜底
+    const actionLabel = clean(
+      right.match(
+        /<span[^>]*class="[^"]*hpoi-info-action[^"]*"[^>]*>([\s\S]*?)<\/span>/,
+      )?.[1],
+    );
+    const badgeLabel = clean(
+      right.match(
+        /<span[^>]*class="[^"]*hpoi-info-badge[^"]*"[^>]*>([\s\S]*?)<\/span>/,
+      )?.[1],
+    );
+    const contentText = clean(
+      right.match(
+        /<div[^>]*class="[^"]*hpoi-info-content[^"]*"[^>]*>([\s\S]*?)<\/div>/,
+      )?.[1],
+    );
+    const nameMatch = right.match(
+      /<div[^>]*class="[^"]*hpoi-info-name[^"]*"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/div>/,
+    );
+    const nameText = clean(nameMatch?.[1] || nameMatch?.[2]);
+    const spans = [...right.matchAll(/<span[^>]*>([^<]+)<\/span>/g)].map((m) =>
       clean(m[1]),
     );
-    const plainDivs = [...right.matchAll(/<div>\s*([^<]+?)\s*<\/div>/g)].map(
-      (m) => clean(m[1]),
-    );
-    // 时间文案：精确取「刚刚 / N秒|分钟|小时|天|月|年前」那个 span（别用 spans[1]，部分条目会取到「情报」等）
+    const plainDivs = [
+      ...right.matchAll(/<div[^>]*>\s*([^<]+?)\s*<\/div>/g),
+    ].map((m) => clean(m[1]));
+    // 时间文案：优先取 hpoi-info-time，再回退到「刚刚 / N秒|分钟|小时|天|月|年前」
     const timeText =
       clean(
         right.match(
-          /<span>((?:刚刚|刚刚更新|\d+\s*个?\s*(?:秒|分钟|小时|天|月|年)前))<\/span>/,
+          /<span[^>]*class="[^"]*hpoi-info-time[^"]*"[^>]*>([\s\S]*?)<\/span>/,
         )?.[1],
-      ) || '';
+      ) ||
+      clean(
+        right.match(
+          /<span[^>]*>((?:刚刚|刚刚更新|\d+\s*个?\s*(?:秒|分钟|小时|天|月|年)前))<\/span>/,
+        )?.[1],
+      ) ||
+      '';
     items.push({
       itemId,
       categoryName,
       eventType: subType,
-      eventLabel: spans[0] || HPOI_SUB_LABEL[subType],
+      eventLabel:
+        actionLabel || badgeLabel || spans[0] || HPOI_SUB_LABEL[subType],
       timeText,
-      title: plainDivs[0] || '',
-      shortName: plainDivs[1] || '',
+      title: contentText || plainDivs[0] || '',
+      shortName: nameText || plainDivs[1] || '',
       cover,
       url: hpoiDetailUrl(itemId),
     });

@@ -53,6 +53,8 @@ export const LibraryPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [opened, setOpened] = useState<LibraryRootFolder | null>(null);
+  /** 进详情时的文件夹顺序快照：打标签会让当前文件夹退出筛选，但上/下仍按快照走 */
+  const [navFolders, setNavFolders] = useState<LibraryRootFolder[]>([]);
   const [subStack, setSubStack] = useState<LibrarySubFolder[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
@@ -65,6 +67,7 @@ export const LibraryPage: React.FC = () => {
     setActiveRoot(id);
     setSelectedId(ALL_CATEGORY_ID);
     setOpened(null);
+    setNavFolders([]);
     setSubStack([]);
   };
   const openAddRoot = () => {
@@ -99,6 +102,7 @@ export const LibraryPage: React.FC = () => {
   useEffect(() => {
     setSelectedId(ALL_CATEGORY_ID);
     setOpened(null);
+    setNavFolders([]);
     setSubStack([]);
   }, [activeRootId]);
 
@@ -175,6 +179,14 @@ export const LibraryPage: React.FC = () => {
   const handleSelectCategory = (id: string) => {
     setSelectedId(id);
     setOpened(null);
+    setNavFolders([]);
+    setSubStack([]);
+  };
+
+  /** 打开文件夹时快照当前列表顺序，供详情页上/下导航使用 */
+  const openFolder = (folder: LibraryRootFolder) => {
+    setNavFolders(filteredFolders);
+    setOpened(folder);
     setSubStack([]);
   };
 
@@ -184,7 +196,23 @@ export const LibraryPage: React.FC = () => {
 
   const backToLibrary = () => {
     setOpened(null);
+    setNavFolders([]);
     setSubStack([]);
+  };
+  const openedIndex = opened
+    ? navFolders.findIndex((f) => f.path === opened.path)
+    : -1;
+  const goPrevFolder = () => {
+    if (openedIndex > 0) {
+      setOpened(navFolders[openedIndex - 1]);
+      setSubStack([]);
+    }
+  };
+  const goNextFolder = () => {
+    if (openedIndex >= 0 && openedIndex < navFolders.length - 1) {
+      setOpened(navFolders[openedIndex + 1]);
+      setSubStack([]);
+    }
   };
   const goUpOne = () => {
     if (subStack.length > 0) setSubStack((prev) => prev.slice(0, -1));
@@ -303,6 +331,12 @@ export const LibraryPage: React.FC = () => {
                 rootPath={rootPath}
                 isExternal={isExternal}
                 rootFolderName={opened.name}
+                hasPrevFolder={openedIndex > 0}
+                hasNextFolder={
+                  openedIndex >= 0 && openedIndex < navFolders.length - 1
+                }
+                onPrevFolder={goPrevFolder}
+                onNextFolder={goNextFolder}
                 onOpenFolder={(folder) =>
                   setSubStack((prev) => [...prev, folder])
                 }
@@ -316,10 +350,7 @@ export const LibraryPage: React.FC = () => {
                 loading={loading}
                 keyword={keyword}
                 onKeywordChange={setKeyword}
-                onOpen={(folder) => {
-                  setOpened(folder);
-                  setSubStack([]);
-                }}
+                onOpen={openFolder}
                 onRefresh={() => loadFolders(true)}
               />
             )}

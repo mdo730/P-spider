@@ -3,10 +3,13 @@
 // - 核心不随安装包分发：设置页点「安装内核」按需下载到 %APPDATA%\p-spider\mihomo。
 // - 订阅由 Rust 拉取（写 ./sub.yaml），顺带读取 subscription-userinfo 头以显示剩余流量。
 // - 节点选择走 mihomo 的 external-controller RESTful API（127.0.0.1）。
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde::Serialize;
 use tauri::Manager;
 
 static CHILD: Mutex<Option<Child>> = Mutex::new(None);
@@ -467,6 +470,115 @@ pub async fn clash_proxies() -> Result<serde_json::Value, String> {
     .json::<serde_json::Value>()
     .await
     .map_err(|e| e.to_string())
+}
+
+/// 测速结果：delay=-1 表示超时/失败
+#[derive(Serialize)]
+pub struct NodeDelay {
+  name: String,
+  delay: i64,
+}
+
+/// 对指定节点测延迟，给前端节点下拉显示 ms。
+/// 订阅节点来自 proxy-provider，`/proxies/<name>/delay` 对它们会 404；
+/// 所以先触发 provider 健康检查，再从 history 里读各节点延迟。
+#[tauri::command]
+pub async fn clash_test_delays(names: Vec<String>) -> Result<Vec<NodeDelay>, String> {
+  // 健康检查是同步的（节点多时可能超过普通 client 的 5 秒超时）
+  let client = reqwest::Client::builder()
+    .no_proxy()
+    .timeout(Duration::from_secs(30))
+    .build()
+    .map_err(|e| e.to_string())?;
+  let base = format!("http://127.0.0.1:{CONTROLLER_PORT}");
+  let wanted: HashSet<String> = names.iter().cloned().collect();
+  let mut delays: HashMap<String, i64> = HashMap::new();
+
+  // 1) 触发所有 provider 的健康检查（等待完成，拿到新结果）
+  let prov_url = format!("{base}/providers/proxies");
+  let first: serde_json::Value = client
+    .get(&prov_url)
+    .send()
+    .await
+    .map_err(|e| format!("读取代理组失败：{e}"))?
+    .json()
+    .await
+    .unwrap_or_default();
+  if let Some(providers) = first.get("providers").and_then(|v| v.as_object()) {
+    for pname in providers.keys() {
+      let enc = utf8_percent_encode(pname, NON_ALPHANUMERIC).to_string();
+      let hc = format!("{base}/providers/proxies/{enc}/healthcheck");
+      let _ = client.get(&hc).send().await;
+    }
+  }
+
+  // 2) 从 provider 的 proxies[].history 读延迟
+  let second: serde_json::Value = client
+    .get(&prov_url)
+    .send()
+    .await
+    .map_err(|e| format!("读取节点延迟失败：{e}"))?
+    .json()
+    .await
+    .unwrap_or_default();
+  if let Some(providers) = second.get("providers").and_then(|v| v.as_object()) {
+    for pv in providers.values() {
+      let Some(list) = pv.get("proxies").and_then(|v| v.as_array()) else {
+        continue;
+      };
+      for p in list {
+        let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+          continue;
+        };
+        if !wanted.contains(name) {
+          continue;
+        }
+        let delay = p
+          .get("history")
+          .and_then(|v| v.as_array())
+          .and_then(|a| a.last())
+          .and_then(|h| h.get("delay"))
+          .and_then(|d| d.as_i64())
+          .unwrap_or(-1);
+        delays.insert(name.to_string(), if delay > 0 { delay } else { -1 });
+      }
+    }
+  }
+
+  // 3) 其它（如 AUTO 组）退回单节点测速
+  for name in &names {
+    if delays.contains_key(name) {
+      continue;
+    }
+    let enc = utf8_percent_encode(name, NON_ALPHANUMERIC).to_string();
+    let url = format!("{base}/proxies/{enc}/delay");
+    let delay = match client
+      .get(&url)
+      .query(&[
+        ("timeout", "3000"),
+        ("url", "https://www.gstatic.com/generate_204"),
+      ])
+      .send()
+      .await
+    {
+      Ok(resp) => resp
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("delay").and_then(|d| d.as_i64()))
+        .unwrap_or(-1),
+      Err(_) => -1,
+    };
+    delays.insert(name.clone(), if delay > 0 { delay } else { -1 });
+  }
+
+  Ok(names
+    .into_iter()
+    .map(|name| {
+      let delay = *delays.get(&name).unwrap_or(&-1);
+      NodeDelay { name, delay }
+    })
+    .collect())
 }
 
 /// 切换 PROXY 组当前节点

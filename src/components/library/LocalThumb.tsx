@@ -20,6 +20,8 @@ interface Props {
   preview?: boolean;
   /** 媒体种类：video 时生成并缓存视频首帧缩略图（勿与 preview 同用） */
   kind?: 'image' | 'video';
+  /** 资源加载失败时回调（封面路径失效时用于回退/清理） */
+  onError?: () => void;
 }
 
 /**
@@ -66,14 +68,29 @@ function observeOnce(el: Element, cb: VisibleCb): () => void {
  * 以保证 PreviewGroup 的注册顺序与文件顺序一致（右侧信息条按 index 取文件）。
  */
 export const LocalThumb: React.FC<Props> = React.memo(
-  ({ filePath, alt, className, wrapperClassName, preview, kind = 'image' }) => {
+  ({
+    filePath,
+    alt,
+    className,
+    wrapperClassName,
+    preview,
+    kind = 'image',
+    onError,
+  }) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const [visible, setVisible] = useState(false);
     const [src, setSrc] = useState<string>();
+    const [failed, setFailed] = useState(false);
+
+    const handleError = () => {
+      setFailed(true);
+      onError?.();
+    };
 
     useEffect(() => {
       setSrc(undefined);
       setVisible(false);
+      setFailed(false);
       if (!filePath) return;
       const el = containerRef.current;
       if (!el) return;
@@ -116,6 +133,24 @@ export const LocalThumb: React.FC<Props> = React.memo(
       </div>
     );
 
+    const brokenPlaceholder = (
+      <div
+        className={`flex items-center justify-center bg-gray-100 text-gray-400 ${
+          wrapperClassName || 'w-full h-full'
+        }`}
+      >
+        无图
+      </div>
+    );
+
+    if (failed) {
+      return (
+        <div ref={containerRef} className={wrapperClassName || 'w-full h-full'}>
+          {brokenPlaceholder}
+        </div>
+      );
+    }
+
     return (
       <div ref={containerRef} className={wrapperClassName || 'w-full h-full'}>
         {preview ? (
@@ -125,6 +160,7 @@ export const LocalThumb: React.FC<Props> = React.memo(
               alt={alt}
               className={className}
               wrapperClassName="w-full h-full"
+              onError={handleError}
               preview={{
                 src: filePath ? toAssetUrl(filePath) : undefined,
                 mask: <EyeOutlined />,
@@ -137,7 +173,13 @@ export const LocalThumb: React.FC<Props> = React.memo(
             )}
           </div>
         ) : src ? (
-          <img src={src} alt={alt} loading="lazy" className={className} />
+          <img
+            src={src}
+            alt={alt}
+            loading="lazy"
+            className={className}
+            onError={handleError}
+          />
         ) : (
           placeholder
         )}

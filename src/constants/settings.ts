@@ -75,6 +75,7 @@ export const DEFAULT_SETTINGS: Settings = {
     port: 7899,
     savedUrl: '',
     savedUseSystem: true,
+    savedEnable: true,
   },
 };
 

@@ -36,6 +36,7 @@ import {
   Switch,
 } from 'antd';
 import { useSettingsStore } from '../stores/settings';
+import { useAppStateStore } from '../stores/app-state';
 import { useSettingsUiStore } from '../stores/settings-ui';
 import { useClashStore } from '../stores/clash';
 import { FileNameTemplateInput } from '../components/settings/FileNameTemplateInput';
@@ -237,7 +238,10 @@ export const Settings: React.FC = () => {
     setBuiltinSubDraft(builtinCfg.subscriptionUrl || '');
   }, [builtinCfg.subscriptionUrl]);
   const clashRunning = useClashStore((s) => s.running);
+  const systemProxyUrl = useAppStateStore((s) => s.systemProxyUrl);
   const clashNodes = useClashStore((s) => s.nodes);
+  const clashDelays = useClashStore((s) => s.delays);
+  const clashTestDelays = useClashStore((s) => s.testDelays);
   const clashNow = useClashStore((s) => s.now);
   const clashListProxies = useClashStore((s) => s.listProxies);
   const clashSelect = useClashStore((s) => s.select);
@@ -250,8 +254,12 @@ export const Settings: React.FC = () => {
     void useClashStore.getState().checkCore();
   }, []);
   useEffect(() => {
-    if (clashRunning) void clashListProxies();
-  }, [clashRunning, clashListProxies]);
+    if (!clashRunning) return;
+    void (async () => {
+      await clashListProxies();
+      await clashTestDelays();
+    })();
+  }, [clashRunning, clashListProxies, clashTestDelays]);
   const installCore = () =>
     void useClashStore
       .getState()
@@ -260,6 +268,27 @@ export const Settings: React.FC = () => {
         message.error(getErrorMessage(err) || '安装内核失败'),
       );
   const [clashBusy, setClashBusy] = useState(false);
+  const [clashTesting, setClashTesting] = useState(false);
+  const refreshClashNodes = async () => {
+    setClashTesting(true);
+    try {
+      await clashListProxies();
+      await clashTestDelays();
+    } finally {
+      setClashTesting(false);
+    }
+  };
+  /** 手动改代理设置时，先关掉内置代理，避免它继续覆盖（否则切换系统代理不生效） */
+  const takeOverFromBuiltin = async () => {
+    if (!builtinCfg.enable) return;
+    try {
+      await useClashStore.getState().stop();
+    } catch {
+      // ignore
+    }
+    await updateOne('builtinProxy', 'enable', false);
+    message.info('已关闭内置代理，改为使用手动代理设置');
+  };
   const onToggleBuiltin = async (checked: boolean) => {
     setClashBusy(true);
     try {
@@ -276,6 +305,7 @@ export const Settings: React.FC = () => {
         // 备份当前代理设置，关闭内置代理时还原
         await updateOne('builtinProxy', 'savedUrl', proxyCfg.url);
         await updateOne('builtinProxy', 'savedUseSystem', proxyCfg.useSystem);
+        await updateOne('builtinProxy', 'savedEnable', proxyCfg.enable);
         await updateOne('builtinProxy', 'subscriptionUrl', sub);
         await updateOne('builtinProxy', 'enable', true);
         await useClashStore.getState().start(sub, builtinCfg.port || 7899);
@@ -287,6 +317,11 @@ export const Settings: React.FC = () => {
           'proxy',
           'useSystem',
           builtinCfg.savedUseSystem ?? true,
+        );
+        await updateOne(
+          'proxy',
+          'enable',
+          builtinCfg.savedEnable ?? proxyCfg.enable,
         );
         await updateOne('builtinProxy', 'enable', false);
         message.success('内置代理已停止');
@@ -1196,7 +1231,10 @@ export const Settings: React.FC = () => {
                   <Switch
                     size="small"
                     checked={proxyCfg.enable}
-                    onChange={(v) => updateOne('proxy', 'enable', v)}
+                    onChange={async (v) => {
+                      await takeOverFromBuiltin();
+                      await updateOne('proxy', 'enable', v);
+                    }}
                   />
                 </label>
                 <label
@@ -1207,9 +1245,17 @@ export const Settings: React.FC = () => {
                   <Switch
                     size="small"
                     checked={proxyCfg.useSystem}
-                    onChange={(v) => updateOne('proxy', 'useSystem', v)}
+                    onChange={async (v) => {
+                      await takeOverFromBuiltin();
+                      await updateOne('proxy', 'useSystem', v);
+                    }}
                   />
                 </label>
+                {proxyCfg.enable && proxyCfg.useSystem && !systemProxyUrl && (
+                  <span className="text-xs text-orange-500">
+                    未检测到系统代理（请先在代理软件里开启「系统代理」）
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-sm text-gray-500">代理地址</span>
@@ -1218,7 +1264,7 @@ export const Settings: React.FC = () => {
                   value={proxyUrlDraft}
                   placeholder="http://127.0.0.1:7890"
                   onChange={(e) => setProxyUrlDraft(e.target.value)}
-                  onBlur={() => {
+                  onBlur={async () => {
                     const val = proxyUrlDraft.trim();
                     if (val && !/^http:\/\/.+/i.test(val)) {
                       message.error(
@@ -1227,7 +1273,8 @@ export const Settings: React.FC = () => {
                       setProxyUrlDraft(proxyCfg.url);
                       return;
                     }
-                    updateOne('proxy', 'url', val);
+                    await takeOverFromBuiltin();
+                    await updateOne('proxy', 'url', val);
                   }}
                 />
               </div>
@@ -1323,21 +1370,30 @@ export const Settings: React.FC = () => {
                     <span className="shrink-0 text-gray-500">节点</span>
                     <Select
                       size="small"
-                      style={{ minWidth: 260 }}
+                      style={{ minWidth: 320 }}
                       value={clashNow || undefined}
                       placeholder="加载中…"
                       showSearch
-                      options={clashNodes.map((n) => ({
-                        label: n,
-                        value: n,
-                      }))}
+                      options={clashNodes.map((n) => {
+                        const d = clashDelays[n];
+                        return {
+                          label:
+                            d === undefined
+                              ? n
+                              : d < 0
+                                ? `${n} · 超时`
+                                : `${n} · ${d}ms`,
+                          value: n,
+                        };
+                      })}
                       onChange={(v) => void clashSelect(v)}
                     />
                     <Button
                       size="small"
-                      onClick={() => void clashListProxies()}
+                      loading={clashTesting}
+                      onClick={() => void refreshClashNodes()}
                     >
-                      刷新节点
+                      刷新节点 / 测速
                     </Button>
                     <span className="text-xs text-gray-400">
                       AUTO = 自动测速选最快并自动切换；选具体节点则固定用它

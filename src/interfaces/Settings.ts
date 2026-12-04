@@ -129,6 +129,8 @@ export interface Settings_V3 extends Settings_V2 {
     savedUrl?: string;
     /** 启用前的「使用系统代理」备份 */
     savedUseSystem?: boolean;
+    /** 启用前的代理总开关备份 */
+    savedEnable?: boolean;
   };
 }
 

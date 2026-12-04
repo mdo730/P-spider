@@ -12,11 +12,13 @@ interface Props {
   className?: string;
   /** 外层容器 class（尺寸） */
   wrapperClassName?: string;
+  /** 封面资源加载失败回调（上层据此回退到默认封面） */
+  onError?: () => void;
 }
 
 /** 文件夹封面：图片走缩略图缓存，视频/无媒体降级为占位图标 */
 export const FolderCover: React.FC<Props> = React.memo(
-  ({ name, coverPath, coverKind, className, wrapperClassName }) => {
+  ({ name, coverPath, coverKind, className, wrapperClassName, onError }) => {
     const wrapper = wrapperClassName || 'w-full h-full';
 
     if (coverPath && coverKind === 'image') {
@@ -26,6 +28,7 @@ export const FolderCover: React.FC<Props> = React.memo(
           alt={name}
           className={className}
           wrapperClassName={wrapper}
+          onError={onError}
         />
       );
     }
@@ -40,6 +43,7 @@ export const FolderCover: React.FC<Props> = React.memo(
             alt={name}
             className={className}
             wrapperClassName={wrapper}
+            onError={onError}
           />
           <PlayCircleFilled className="absolute right-1 bottom-1 text-xl text-white/90 drop-shadow" />
         </div>

@@ -1,3 +1,4 @@
+import { fs } from '@tauri-apps/api';
 import { getErrorMessage } from '../../utils/error';
 import {
   CheckOutlined,
@@ -945,6 +946,19 @@ const FolderCard: React.FC<FolderCardProps> = ({
   const setFolderCover = useLibraryStore((s) => s.setFolderCover);
   const { message } = App.useApp();
 
+  // 自定义封面可能在换电脑/换盘后失效：加载失败时确认文件确实不存在，
+  // 然后丢弃覆盖并清掉记录，自动回到「文件夹内第一张图」的默认封面。
+  const [coverOverrideFailed, setCoverOverrideFailed] = useState(false);
+  useEffect(() => setCoverOverrideFailed(false), [coverOverride]);
+  const handleCoverError = async () => {
+    if (!coverOverride || coverOverrideFailed) return;
+    const alive = await fs.exists(coverOverride).catch(() => true);
+    if (alive) return;
+    setCoverOverrideFailed(true);
+    setFolderCover(rootId, folder.name, null);
+  };
+  const effectiveCover = coverOverrideFailed ? undefined : coverOverride;
+
   const menuItems: MenuProps['items'] = [
     { key: 'open', label: '打开', icon: <FolderOpenOutlined /> },
     { key: 'reveal', label: '在资源管理器中打开' },
@@ -1011,12 +1025,13 @@ const FolderCard: React.FC<FolderCardProps> = ({
         >
           <FolderCover
             name={folder.name}
-            coverPath={coverOverride || folder.coverPath}
+            coverPath={effectiveCover || folder.coverPath}
             coverKind={
-              coverOverride
-                ? getMediaKind(coverOverride) || 'image'
+              effectiveCover
+                ? getMediaKind(effectiveCover) || 'image'
                 : folder.coverKind
             }
+            onError={handleCoverError}
             wrapperClassName="w-full h-[9rem]"
             className="object-cover w-full h-full transition-transform group-hover:scale-105"
           />

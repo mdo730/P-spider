@@ -38,6 +38,8 @@ interface ClashStore {
   running: boolean;
   mixedPort: number;
   nodes: string[];
+  /** 节点名 → 延迟(ms)；-1 = 超时/失败，缺省 = 未测 */
+  delays: Record<string, number>;
   now: string;
   /** 内核是否已安装 */
   coreInstalled: boolean;
@@ -54,6 +56,7 @@ interface ClashStore {
   stop: () => Promise<void>;
   apply: () => Promise<void>;
   listProxies: () => Promise<void>;
+  testDelays: () => Promise<void>;
   select: (name: string) => Promise<void>;
 }
 
@@ -61,6 +64,7 @@ export const useClashStore = create<ClashStore>((set, get) => ({
   running: false,
   mixedPort: 7899,
   nodes: [],
+  delays: {},
   now: '',
   coreInstalled: false,
   coreVersion: '',
@@ -113,12 +117,13 @@ export const useClashStore = create<ClashStore>((set, get) => ({
       running: true,
       mixedPort: status.mixed_port,
       traffic: status.subscription ?? null,
+      delays: {},
     });
     setTimeout(() => void get().listProxies(), 4000);
   },
   async stop() {
     await invoke('clash_stop');
-    set({ running: false, nodes: [], now: '' });
+    set({ running: false, nodes: [], delays: {}, now: '' });
   },
   async apply() {
     await get().checkCore();
@@ -138,6 +143,21 @@ export const useClashStore = create<ClashStore>((set, get) => ({
       set({ nodes: v.all || [], now: v.now || '' });
     } catch (err) {
       log.warn('读取节点失败', err);
+    }
+  },
+  async testDelays() {
+    const names = get().nodes;
+    if (!names.length) return;
+    try {
+      const list = await invoke<{ name: string; delay: number }[]>(
+        'clash_test_delays',
+        { names },
+      );
+      const delays: Record<string, number> = {};
+      for (const d of list) delays[d.name] = d.delay;
+      set({ delays });
+    } catch (err) {
+      log.warn('节点测速失败', err);
     }
   },
   async select(name) {

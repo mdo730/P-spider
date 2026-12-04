@@ -80,8 +80,8 @@ pub fn media_proxy_port() -> Result<u16, String> {
         .map(|a| a.port())
         .ok_or_else(|| "无法获取代理端口".to_string())?;
     let server = Arc::new(server);
-    // 少量 worker 并发处理（一个长连接流式传输会占用一个 worker）
-    for _ in 0..4 {
+    // 少量 worker 并发处理（一个长连接流式传输会占用一个 worker；图集多图并发加载需要略多一些）
+    for _ in 0..8 {
         let srv = server.clone();
         thread::spawn(move || loop {
             match srv.recv() {

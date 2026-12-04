@@ -378,39 +378,48 @@ async function fetchContentImages(postId: string): Promise<PlatformMedia[]> {
     /https?:\/\/(?:www\.)?moeyo\.com\/(?:image|wp-content\/uploads)\/[^"'\s)>]+?\.(?:jpg|jpeg|png|webp|gif)/gi;
   // moeyo 每张图在正文里同时有 `001.jpg` 与 `001s.jpg`（s=小图）两个 URL，
   // 按「去掉小图 s 后缀」归一化去重，避免同一张图出现两次（含下载重复）；优先保留不带 s 的原图。
-  const toMedia = (url: string): PlatformMedia => {
-    const base = url.split('/').pop() || '';
-    return {
-      id: url,
-      type: MediaType.Photo,
-      url,
-      thumbUrl: url,
-      downloadUrl: url,
-      fileName: decodeURIComponent(base) || 'moeyo',
-    };
-  };
   const isSmall = (url: string) => /s\.\w+$/i.test(url.split('/').pop() || '');
   const normKey = (url: string) => {
     const parent = url.slice(0, url.lastIndexOf('/'));
     const base = (url.split('/').pop() || '').replace(/s(\.\w+)$/i, '$1');
     return `${parent}/${base.toLowerCase()}`;
   };
-  const byKey = new Map<string, PlatformMedia>();
+  // 原图给预览/下载，小图给网格缩略图（避免正文网格直接拉原图导致很慢）
+  const groups = new Map<string, { original?: string; small?: string }>();
   const order: string[] = [];
   for (const m of html.matchAll(re)) {
     const url = m[0].replace(/&amp;/g, '&');
     const base = url.split('/').pop() || '';
     if (/^thumbnail\./i.test(base)) continue; // 列表缩略图跳过
     const key = normKey(url);
-    const prev = byKey.get(key);
-    if (!prev) {
-      byKey.set(key, toMedia(url));
+    let group = groups.get(key);
+    if (!group) {
+      group = {};
+      groups.set(key, group);
       order.push(key);
-    } else if (isSmall(prev.url || '') && !isSmall(url)) {
-      byKey.set(key, toMedia(url)); // 优先保留原图
+    }
+    if (isSmall(url)) {
+      if (!group.small) group.small = url;
+    } else if (!group.original) {
+      group.original = url;
     }
   }
-  return order.map((k) => byKey.get(k)!).filter(Boolean);
+  return order
+    .map((key) => {
+      const group = groups.get(key);
+      const url = group?.original || group?.small;
+      if (!url) return null;
+      const base = url.split('/').pop() || '';
+      return {
+        id: url,
+        type: MediaType.Photo,
+        url,
+        thumbUrl: group?.small || url,
+        downloadUrl: url,
+        fileName: decodeURIComponent(base) || 'moeyo',
+      } as PlatformMedia;
+    })
+    .filter((m): m is PlatformMedia => !!m);
 }
 
 /** 某帖的图片：moeyo 图片都在正文内联，直接解析正文 */
