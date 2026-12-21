@@ -66,6 +66,19 @@ fn file_size(path: String) -> u64 {
     std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
 }
 
+/// 向系统申请一个当前空闲的本机回环端口（交给 aria2c RPC 使用）。
+/// 避免固定端口被残留的旧 aria2c/其它程序占用时，新实例连到旧进程导致 RPC Unauthorized。
+#[tauri::command]
+fn find_free_port() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
 /// 用本机压缩软件解压到指定目录：优先 Bandizip 的 bz.exe。
 /// 未找到 Bandizip 时返回 "BANDIZIP_NOT_FOUND"（前端回退用默认程序打开）。
 #[tauri::command]
@@ -226,6 +239,7 @@ fn main() {
           pet_set_hit_rects,
           extract_archive,
           file_size,
+          find_free_port,
           mega::mega_download,
           wd14::wd14_start,
           wd14::wd14_tag,

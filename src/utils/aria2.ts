@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api';
 import { Child, Command } from '@tauri-apps/api/shell';
 import { EventEmitter } from './event';
 import * as R from 'ramda';
@@ -54,6 +55,14 @@ class Aria2 {
     if (this.#ready) throw new Error('Aria2 is already ready');
 
     this.#log = log.category('ARIA');
+    // 使用系统分配的空闲回环端口：固定端口被残留 aria2c 占用时，
+    // websocket 会连到旧进程（RPC secret 不匹配）导致 addUri 报 Unauthorized。
+    try {
+      const freePort = await invoke<number>('find_free_port');
+      if (freePort > 0) this.#port = freePort;
+    } catch (err) {
+      this.#log?.warn('find_free_port failed, fallback to default port', err);
+    }
     /**
      * 启动 Aria2c 子进程
      */
@@ -116,12 +125,30 @@ class Aria2 {
       this.#ws!.addEventListener('error', onError, { once: true });
     });
 
+    // 先挂消息监听，再校验 RPC 鉴权（避免连到占用端口且 secret 不同的旧进程却无感知）
+    this.#ws!.addEventListener('message', this.#onWsMessage);
+    try {
+      await this.invoke('aria2.getVersion');
+    } catch (err) {
+      try {
+        this.#ws!.close();
+      } catch {
+        // ignore
+      }
+      try {
+        await this.#child?.kill();
+      } catch {
+        // ignore
+      }
+      this.#ready = false;
+      throw new Error(`Aria2 RPC 鉴权失败：${String(err)}`);
+    }
+
     /**
      * 绑定一些事件
      */
     window.addEventListener('beforeunload', this.#onBeforeUnload);
     this.#command!.stderr.on('data', this.#onStderr);
-    this.#ws!.addEventListener('message', this.#onWsMessage);
   }
 
   #_onBeforeUnload() {
