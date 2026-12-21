@@ -183,12 +183,12 @@ export const SubscriptionPage: React.FC = () => {
     <>
       <PageHeader />
 
-      <p className="mb-4 text-sm text-gray-400">
+      <p className="mb-4 text-sm text-app-text-5">
         本页只管理已有订阅（开关 / 编辑 /
         删除）。添加订阅请到「X主页」或「Pawchive」里搜索用户后点「订阅」。
       </p>
 
-      <section className="bg-white rounded-md p-4 border-[1px]">
+      <section className="bg-app-surface rounded-md p-4 border-[1px]">
         <div className="flex items-center justify-between mb-4">
           <h2 className="font-bold">订阅列表（{subscriptions.length}）</h2>
           <div className="flex items-center gap-2">
@@ -215,7 +215,7 @@ export const SubscriptionPage: React.FC = () => {
           </div>
         </div>
         {subscriptions.length === 0 ? (
-          <p className="text-gray-400 text-center py-8">
+          <p className="text-app-text-5 text-center py-8">
             还没有订阅，添加一个用户开始自动追更吧
           </p>
         ) : viewMode === 'compact' ? (
@@ -359,7 +359,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
   };
 
   return (
-    <li className="flex items-center justify-between p-3 border-[1px] border-gray-200 rounded-md">
+    <li className="flex items-center justify-between p-3 border-[1px] border-app-border-2 rounded-md">
       <div className="flex items-center min-w-0">
         <div className="relative shrink-0">
           <Avatar src={avatarSrc} size={42} alt="头像">
@@ -368,7 +368,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
           {sub.observe && (
             <span
               title="观察模式：只进时间流，不自动下载"
-              className="absolute -left-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[11px] shadow ring-1 ring-black/5"
+              className="absolute -left-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-app-surface text-[11px] shadow ring-1 ring-app-text-1/5"
             >
               👀
             </span>
@@ -393,7 +393,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
             </button>
             <Tooltip title="在浏览器中打开">
               <a
-                className="text-gray-400 hover:text-ant-color-primary"
+                className="text-app-text-5 hover:text-ant-color-primary"
                 href={buildSubProfileUrl(sub)}
                 target="_blank"
                 rel="noreferrer"
@@ -420,7 +420,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
             {retweetModeOf(sub) === 'only' && <Tag color="purple">仅转推</Tag>}
             {sub.observe && <Tag color="cyan">观察</Tag>}
           </div>
-          <p className="text-sm text-gray-400 truncate">
+          <p className="text-sm text-app-text-5 truncate">
             {sub.source === 'twitter' ? `@${sub.username}` : sub.username} ·
             间隔 {intervalLabel} · 已下载 {sub.downloadedCount}
           </p>
@@ -591,7 +591,7 @@ const SubscriptionCompact: React.FC<{
     >
       <div
         title={`${sub.username}（右键：开关 / 检查 / 删除）`}
-        className={`relative flex w-[64px] cursor-default flex-col items-center rounded-md border-[1px] border-gray-100 bg-white p-0.5 transition-shadow hover:ring-2 hover:ring-ant-color-primary ${
+        className={`relative flex w-[64px] cursor-default flex-col items-center rounded-md border-[1px] border-app-border-1 bg-app-surface p-0.5 transition-shadow hover:ring-2 hover:ring-ant-color-primary ${
           sub.enabled ? '' : 'opacity-50'
         }`}
       >
@@ -602,7 +602,7 @@ const SubscriptionCompact: React.FC<{
           {sub.observe && (
             <span
               title="观察模式：只进时间流，不自动下载"
-              className="absolute -left-1 -bottom-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[11px] shadow ring-1 ring-black/5"
+              className="absolute -left-1 -bottom-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-app-surface text-[11px] shadow ring-1 ring-app-text-1/5"
             >
               👀
             </span>

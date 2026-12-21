@@ -117,10 +117,10 @@ export const LauncherTagSidebar: React.FC<Props> = ({
   return (
     <aside
       aria-label="标签树"
-      className="w-56 shrink-0 flex flex-col bg-white border-[1px] border-gray-200 rounded-md overflow-hidden"
+      className="w-56 shrink-0 flex flex-col bg-app-surface border-[1px] border-app-border-2 rounded-md overflow-hidden"
     >
       {header}
-      <div className="px-3 py-2 border-b-[1px] border-gray-100 text-xs text-gray-400">
+      <div className="px-3 py-2 border-b-[1px] border-app-border-1 text-xs text-app-text-5">
         标签树
       </div>
       <ul className="flex-1 overflow-y-auto py-2">
@@ -144,11 +144,11 @@ export const LauncherTagSidebar: React.FC<Props> = ({
             onClick={() => onSelect(LAUNCHER_UNCLASSIFIED_ID)}
           />
         </li>
-        <li className="px-3 pt-3 pb-1 text-xs text-gray-400">自定义标签</li>
+        <li className="px-3 pt-3 pb-1 text-xs text-app-text-5">自定义标签</li>
         {tags.some((t) => t.parentId === null) ? (
           renderTags(null, 0)
         ) : (
-          <li className="px-3 py-1 text-xs text-gray-300">暂无标签</li>
+          <li className="px-3 py-1 text-xs text-app-text-6">暂无标签</li>
         )}
         {dragPayload?.kind === 'tag' && (
           <li
@@ -157,14 +157,14 @@ export const LauncherTagSidebar: React.FC<Props> = ({
               'mx-2 mt-2 rounded border border-dashed px-2 py-1.5 text-center text-xs',
               rootDropActive
                 ? 'border-ant-color-primary bg-ant-color-primary-bg text-ant-color-primary'
-                : 'border-gray-200 text-gray-400',
+                : 'border-app-border-2 text-app-text-5',
             )}
           >
             拖到这里移到根级
           </li>
         )}
       </ul>
-      <div className="p-3 border-t-[1px] border-gray-100">
+      <div className="p-3 border-t-[1px] border-app-border-1">
         <Button block icon={<PlusOutlined />} onClick={onAddRoot}>
           新建标签
         </Button>
@@ -252,7 +252,7 @@ const TagRow: React.FC<TagRowProps> = ({
             ? 'bg-ant-color-primary-bg text-ant-color-primary ring-1 ring-inset ring-ant-color-primary'
             : active
               ? 'bg-ant-color-primary-bg text-ant-color-primary'
-              : 'hover:bg-gray-50 text-gray-700',
+              : 'hover:bg-app-hover text-app-text-2',
       )}
     >
       {(dropMode === 'before' || dropMode === 'after') && (
@@ -266,7 +266,7 @@ const TagRow: React.FC<TagRowProps> = ({
         aria-label={collapsed ? '展开' : '折叠'}
         className={clsx(
           'mr-1 flex h-4 w-4 shrink-0 items-center justify-center text-[10px]',
-          hasChildren ? 'text-gray-400 hover:text-gray-700' : 'invisible',
+          hasChildren ? 'text-app-text-5 hover:text-app-text-2' : 'invisible',
         )}
         onClick={(e) => {
           e.stopPropagation();
@@ -278,12 +278,12 @@ const TagRow: React.FC<TagRowProps> = ({
       <span className="flex-1 truncate text-left" title={tag.name}>
         {tag.name}
       </span>
-      <span className="ml-1 text-xs text-gray-400">{count}</span>
+      <span className="ml-1 text-xs text-app-text-5">{count}</span>
       <Dropdown trigger={['click']} menu={menu}>
         <button
           type="button"
           aria-label="标签操作"
-          className="ml-1 px-1 text-gray-400 opacity-0 group-hover:opacity-100"
+          className="ml-1 px-1 text-app-text-5 opacity-0 group-hover:opacity-100"
           onClick={(e) => e.stopPropagation()}
         >
           ⋯
@@ -317,11 +317,11 @@ const PseudoItem: React.FC<PseudoItemProps> = ({
       'w-full flex items-center px-3 py-2 text-sm transition-colors',
       active
         ? 'bg-ant-color-primary-bg text-ant-color-primary'
-        : 'hover:bg-gray-50 text-gray-700',
+        : 'hover:bg-app-hover text-app-text-2',
     )}
   >
-    <span className="mr-2 text-gray-400">{icon}</span>
+    <span className="mr-2 text-app-text-5">{icon}</span>
     <span className="flex-1 text-left truncate">{name}</span>
-    <span className="text-xs text-gray-400 ml-1">{count}</span>
+    <span className="text-xs text-app-text-5 ml-1">{count}</span>
   </button>
 );

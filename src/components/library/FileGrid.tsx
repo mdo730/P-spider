@@ -11,7 +11,13 @@ import {
   PlayCircleFilled,
 } from '@ant-design/icons';
 import { App, Checkbox, Dropdown, MenuProps } from 'antd';
-import React, { useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { deleteLibraryFiles } from '../../services/library-actions';
 import { VisualRecord } from '../../services/vision-core';
 import {
@@ -27,6 +33,7 @@ import {
   resolveFileTweetInfo,
 } from '../../utils/library';
 import { handleImageMenuKey, imageMenuItems } from '../../utils/image-menu';
+import { prefetchCachedThumbs } from '../../utils/thumbnail';
 import {
   extractArchive,
   openPath,
@@ -98,8 +105,22 @@ export const FileGrid: React.FC<Props> = ({
   const [viewerIndex, setViewerIndex] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  const imageFiles = files.filter((file) => file.kind === 'image');
-  const imageIndexMap = new Map(imageFiles.map((file, i) => [file.path, i]));
+  const imageFiles = useMemo(
+    () => files.filter((file) => file.kind === 'image'),
+    [files],
+  );
+  const imageIndexMap = useMemo(
+    () => new Map(imageFiles.map((file, i) => [file.path, i])),
+    [imageFiles],
+  );
+
+  // 当前页缩略图缓存批量预查（一次 IPC 替代逐张 exists）
+  useEffect(() => {
+    const paths = files
+      .filter((file) => file.kind !== 'archive')
+      .map((file) => file.path);
+    if (paths.length > 0) void prefetchCachedThumbs(paths);
+  }, [files]);
 
   const getInfo = (file?: FileRef): FileTweetInfo | undefined =>
     file
@@ -171,13 +192,16 @@ export const FileGrid: React.FC<Props> = ({
     }
   };
 
-  const openWithSystem = async (file: FileRef) => {
-    try {
-      await openPath(file.path);
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '打开文件失败');
-    }
-  };
+  const openWithSystem = useCallback(
+    async (file: FileRef) => {
+      try {
+        await openPath(file.path);
+      } catch (err: unknown) {
+        message.error(getErrorMessage(err) || '打开文件失败');
+      }
+    },
+    [message],
+  );
 
   // 解压压缩包（优先本机 Bandizip；未装则回退默认程序打开）
   const extractFile = async (file: FileRef, toHere: boolean) => {
@@ -368,91 +392,54 @@ export const FileGrid: React.FC<Props> = ({
     };
   };
 
+  // 卡片右键菜单按需构建：通过 ref 取最新 menuFor，保持 FileCard 的回调引用稳定
+  const menuForRef = useRef(menuFor);
+  menuForRef.current = menuFor;
+  const buildMenu = useCallback(
+    (file: FileRef) => menuForRef.current(file),
+    [],
+  );
+
+  const handleCardClick = useCallback(
+    (file: LibraryFile) => {
+      if (selectMode) {
+        onToggle(file.path);
+        return;
+      }
+      if (file.kind === 'video') {
+        setSidebarCollapsed(false);
+        setVideoFile(file);
+        return;
+      }
+      if (file.kind === 'archive') {
+        void openWithSystem(file);
+        return;
+      }
+      const i = imageIndexMap.get(file.path);
+      if (i != null) setViewerIndex(i);
+      setSidebarCollapsed(false);
+      setViewerOpen(true);
+    },
+    [selectMode, onToggle, imageIndexMap, openWithSystem],
+  );
+
   return (
     <>
       <ul
         className="grid grid-cols-[repeat(auto-fill,minmax(8rem,9rem))] gap-2"
         onContextMenu={(e) => e.preventDefault()}
       >
-        {files.map((file) => {
-          const isSelected = selected.has(file.path);
-          return (
-            <Dropdown
-              key={file.path}
-              trigger={['contextMenu']}
-              menu={menuFor(file)}
-            >
-              <li
-                className={`lib-card-cv relative aspect-square bg-white rounded-md overflow-hidden group border-[1px] cursor-pointer ${
-                  selectMode && isSelected
-                    ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
-                    : 'border-gray-100'
-                }`}
-                onClick={
-                  selectMode
-                    ? () => onToggle(file.path)
-                    : file.kind === 'video'
-                      ? () => {
-                          setSidebarCollapsed(false);
-                          setVideoFile(file);
-                        }
-                      : file.kind === 'archive'
-                        ? () => openWithSystem(file)
-                        : () => {
-                            const i = imageIndexMap.get(file.path);
-                            if (i != null) setViewerIndex(i);
-                            setSidebarCollapsed(false);
-                            setViewerOpen(true);
-                          }
-                }
-                title={file.name}
-              >
-                {file.kind === 'image' ? (
-                  <LocalThumb
-                    filePath={file.path}
-                    alt={file.name}
-                    wrapperClassName="w-full h-full"
-                    className="object-cover w-full h-full"
-                  />
-                ) : file.kind === 'archive' ? (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gray-50">
-                    <FileZipOutlined className="text-4xl text-gray-400" />
-                    <span className="line-clamp-2 px-2 text-center text-[11px] text-gray-500">
-                      {file.name}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="relative w-full h-full bg-gray-900">
-                    <LocalThumb
-                      kind="video"
-                      filePath={file.path}
-                      alt={file.name}
-                      wrapperClassName="w-full h-full"
-                      className="object-cover w-full h-full"
-                    />
-                    <PlayCircleFilled className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-4xl text-white/90" />
-                  </div>
-                )}
-                {visualMap?.has(file.path) && (
-                  <span
-                    title="已视觉识别"
-                    className="absolute right-1 bottom-1 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-violet-500 text-white shadow"
-                  >
-                    <EyeOutlined className="text-[10px] leading-none" />
-                  </span>
-                )}
-                {selectMode && (
-                  <span className="absolute left-1 top-1">
-                    <Checkbox
-                      checked={isSelected}
-                      className="pointer-events-none"
-                    />
-                  </span>
-                )}
-              </li>
-            </Dropdown>
-          );
-        })}
+        {files.map((file) => (
+          <FileCard
+            key={file.path}
+            file={file}
+            isSelected={selected.has(file.path)}
+            selectMode={selectMode}
+            recognized={!!visualMap?.has(file.path)}
+            buildMenu={buildMenu}
+            onCardClick={handleCardClick}
+          />
+        ))}
       </ul>
 
       {viewerOpen && imageFiles.length > 0 && (
@@ -512,3 +499,89 @@ export const FileGrid: React.FC<Props> = ({
     </>
   );
 };
+
+const EMPTY_MENU: MenuProps = { items: [] };
+
+interface FileCardProps {
+  file: LibraryFile;
+  isSelected: boolean;
+  selectMode: boolean;
+  recognized: boolean;
+  buildMenu: (file: FileRef) => MenuProps;
+  onCardClick: (file: LibraryFile) => void;
+}
+
+/** 单个文件卡片：React.memo 隔离父级无关重渲染；右键菜单首次打开时才计算 */
+const FileCard: React.FC<FileCardProps> = React.memo(
+  ({ file, isSelected, selectMode, recognized, buildMenu, onCardClick }) => {
+    const [menu, setMenu] = useState<MenuProps | null>(null);
+
+    return (
+      <Dropdown
+        trigger={['contextMenu']}
+        menu={menu ?? EMPTY_MENU}
+        onOpenChange={(open) => {
+          if (open) setMenu(buildMenu(file));
+        }}
+      >
+        <li
+          className={`lib-card-cv relative aspect-square bg-app-surface rounded-md overflow-hidden group border-[1px] cursor-pointer ${
+            selectMode && isSelected
+              ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
+              : 'border-app-border-1'
+          }`}
+          onClick={() => onCardClick(file)}
+          title={file.name}
+        >
+          {file.kind === 'image' ? (
+            <LocalThumb
+              filePath={file.path}
+              alt={file.name}
+              wrapperClassName="w-full h-full"
+              className="object-cover w-full h-full"
+            />
+          ) : file.kind === 'archive' ? (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-app-surface-2">
+              <FileZipOutlined className="text-4xl text-app-text-5" />
+              <span className="line-clamp-2 px-2 text-center text-[11px] text-app-text-4">
+                {file.name}
+              </span>
+            </div>
+          ) : (
+            <div className="relative w-full h-full bg-gray-900">
+              <LocalThumb
+                kind="video"
+                filePath={file.path}
+                alt={file.name}
+                wrapperClassName="w-full h-full"
+                className="object-cover w-full h-full"
+              />
+              <PlayCircleFilled className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-4xl text-white/90" />
+            </div>
+          )}
+          {file.kind === 'image' && file.ext === 'gif' && (
+            <span
+              title="GIF 动图"
+              className="pointer-events-none absolute left-1 bottom-1 z-10 flex items-center justify-center rounded bg-black/65 px-1 py-[2px] text-[9px] font-semibold leading-none tracking-wide text-white shadow"
+            >
+              GIF
+            </span>
+          )}
+          {recognized && (
+            <span
+              title="已视觉识别"
+              className="absolute right-1 bottom-1 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-violet-500 text-white shadow"
+            >
+              <EyeOutlined className="text-[10px] leading-none" />
+            </span>
+          )}
+          {selectMode && (
+            <span className="absolute left-1 top-1">
+              <Checkbox checked={isSelected} className="pointer-events-none" />
+            </span>
+          )}
+        </li>
+      </Dropdown>
+    );
+  },
+);

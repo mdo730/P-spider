@@ -28,26 +28,46 @@ export const Account: React.FC = () => {
 
   useEffect(() => {
     let alive = true;
+    let retryTimer: number | undefined;
     (async () => {
       if (!cookieString) {
         if (alive) setAccountInfo(null);
-      } else {
-        if (alive) setLoading(true);
+        return;
+      }
+      if (alive) setLoading(true);
+      // 启动时内置代理/代理节点可能仍在预热（刚 spawn / 节点刚加载），
+      // 首次校验失败不代表 Cookie 失效：自动退避重试几次，避免误报“获取账号信息失败”
+      const MAX_ATTEMPTS = 6;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+        if (!alive) return;
         try {
           const info = await getAccountInfo(cookieString);
-          if (alive) setAccountInfo(info);
-        } catch (err: unknown) {
           if (alive) {
-            message.error('获取账号信息失败，请检查 Cookie 或代理配置是否正确');
-            log.error(err);
+            setAccountInfo(info);
+            setLoading(false);
           }
-        } finally {
-          if (alive) setLoading(false);
+          return;
+        } catch (err: unknown) {
+          lastErr = err;
+          if (!alive) return;
+          if (attempt < MAX_ATTEMPTS - 1) {
+            const wait = Math.min(500 * (attempt + 1), 2500);
+            await new Promise<void>((resolve) => {
+              retryTimer = window.setTimeout(resolve, wait);
+            });
+          }
         }
+      }
+      if (alive) {
+        setLoading(false);
+        message.error('获取账号信息失败，请检查 Cookie 或代理配置是否正确');
+        log.error(lastErr);
       }
     })();
     return () => {
       alive = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
     };
   }, [cookieString]);
 

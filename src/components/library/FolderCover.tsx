@@ -52,7 +52,7 @@ export const FolderCover: React.FC<Props> = React.memo(
 
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-gray-100 text-gray-400 ${wrapper}`}
+        className={`flex flex-col items-center justify-center bg-app-surface-2 text-app-text-5 ${wrapper}`}
       >
         <FolderFilled className="text-4xl" />
         <span className="mt-1 text-xs">无媒体</span>

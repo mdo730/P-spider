@@ -144,7 +144,7 @@ export const DownloadController: React.FC = () => {
   };
 
   return (
-    <section className="p-4 bg-white rounded-md mt-3 border-[1px]">
+    <section className="p-4 bg-app-surface rounded-md mt-3 border-[1px]">
       <h2 className="font-bold mb-4">下载配置</h2>
       <Form<DownloadFilter>
         layout="inline"

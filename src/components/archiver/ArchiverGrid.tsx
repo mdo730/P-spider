@@ -113,7 +113,7 @@ export const ArchiverGrid: React.FC = () => {
             <li
               tabIndex={0}
               key={post.id}
-              className="relative h-[12rem] overflow-hidden bg-white group"
+              className="relative h-[12rem] overflow-hidden bg-app-surface group"
             >
               <div className="h-full">
                 {cover ? (
@@ -121,10 +121,10 @@ export const ArchiverGrid: React.FC = () => {
                     src={cover}
                     alt="帖子封面"
                     className="object-cover w-full h-full transform transition-transform group-hover:scale-105"
-                    placeholderClassName="!bg-gray-200"
+                    placeholderClassName="!bg-app-surface-3"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-gray-400 bg-gray-100">
+                  <div className="w-full h-full flex items-center justify-center text-app-text-5 bg-app-surface-2">
                     无媒体
                   </div>
                 )}
@@ -157,7 +157,7 @@ export const ArchiverGrid: React.FC = () => {
         })}
         {loadingMore && (
           <li
-            className="h-[15rem] flex items-center justify-center bg-white"
+            className="h-[15rem] flex items-center justify-center bg-app-surface"
             tabIndex={0}
           >
             <LoadingOutlined

@@ -92,7 +92,7 @@ export const FolderProperties: React.FC<Props> = ({
                   </Tag>
                 ))
               ) : (
-                <span className="text-gray-400">未打标签</span>
+                <span className="text-app-text-5">未打标签</span>
               )}
             </Descriptions.Item>
           )}

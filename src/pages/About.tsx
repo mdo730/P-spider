@@ -83,7 +83,7 @@ export const About: React.FC = () => {
           <span>{PACKAGE_JSON_VERSION}</span>
           <button
             onClick={onCheckUpdate}
-            className="bg-transparent text-blue-500 disabled:text-gray-400 ml-2"
+            className="bg-transparent text-blue-500 disabled:text-app-text-5 ml-2"
             disabled={isCheckingUpdate}
           >
             {isCheckingUpdate ? '请稍候...' : '检查更新'}

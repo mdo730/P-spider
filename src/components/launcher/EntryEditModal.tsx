@@ -114,7 +114,7 @@ export const EntryEditModal: React.FC<Props> = ({
       {entry && (
         <div className="space-y-4">
           <div className="flex items-center gap-2">
-            <span className="w-14 shrink-0 text-sm text-gray-500">名称</span>
+            <span className="w-14 shrink-0 text-sm text-app-text-4">名称</span>
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -123,18 +123,18 @@ export const EntryEditModal: React.FC<Props> = ({
             />
           </div>
           <div className="flex items-start gap-2">
-            <span className="w-14 shrink-0 pt-2 text-sm text-gray-500">
+            <span className="w-14 shrink-0 pt-2 text-sm text-app-text-4">
               路径
             </span>
             <span
-              className="min-w-0 flex-1 break-all rounded bg-gray-50 px-2 py-1.5 text-xs text-gray-500"
+              className="min-w-0 flex-1 break-all rounded bg-app-surface-2 px-2 py-1.5 text-xs text-app-text-4"
               title={entry.path}
             >
               {entry.path}
             </span>
           </div>
           <div className="flex items-start gap-2">
-            <span className="w-14 shrink-0 pt-2 text-sm text-gray-500">
+            <span className="w-14 shrink-0 pt-2 text-sm text-app-text-4">
               图标
             </span>
             <div className="min-w-0 flex-1 space-y-2">
@@ -147,7 +147,7 @@ export const EntryEditModal: React.FC<Props> = ({
                     customIcon,
                   }}
                   size={56}
-                  className="rounded border border-gray-100 bg-white"
+                  className="rounded border border-app-border-1 bg-app-surface"
                 />
                 <Radio.Group
                   value={iconMode}
@@ -164,7 +164,7 @@ export const EntryEditModal: React.FC<Props> = ({
               </div>
               {iconMode === 'custom' && customIcon && (
                 <div
-                  className="truncate text-xs text-gray-400"
+                  className="truncate text-xs text-app-text-5"
                   title={customIcon}
                 >
                   {customIcon}
@@ -173,7 +173,7 @@ export const EntryEditModal: React.FC<Props> = ({
             </div>
           </div>
           <div className="flex items-start gap-2">
-            <span className="w-14 shrink-0 pt-1 text-sm text-gray-500">
+            <span className="w-14 shrink-0 pt-1 text-sm text-app-text-4">
               标签
             </span>
             <TreeSelect

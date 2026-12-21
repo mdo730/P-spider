@@ -90,7 +90,7 @@ export const LauncherEntryIcon: React.FC<Props> = ({
 
   return (
     <span
-      className={`flex items-center justify-center text-gray-400 ${
+      className={`flex items-center justify-center text-app-text-5 ${
         fill ? 'h-full w-full' : ''
       } ${className || ''}`}
       style={

@@ -1115,7 +1115,7 @@ export const FigmemoPage: React.FC = () => {
             下一篇
           </Button>
           {navIndex >= 0 && (
-            <span className="text-sm text-gray-400">
+            <span className="text-sm text-app-text-5">
               {navIndex + 1} / {navList.length}
             </span>
           )}
@@ -1130,13 +1130,13 @@ export const FigmemoPage: React.FC = () => {
         </div>
         <div className="flex-1 overflow-y-auto pb-10" ref={detailScrollRef}>
           <article
-            className="select-text bg-white rounded-md border-[1px] border-gray-200 max-w-4xl mx-auto p-6"
+            className="select-text bg-app-surface rounded-md border-[1px] border-app-border-2 max-w-4xl mx-auto p-6"
             onContextMenu={(e) => openTextMenu(e)}
           >
             <h1 className="text-2xl font-bold leading-snug">
               {selected.title}
             </h1>
-            <div className="text-sm text-gray-400 mt-2 flex items-center flex-wrap gap-2">
+            <div className="text-sm text-app-text-5 mt-2 flex items-center flex-wrap gap-2">
               <span>{dayjs(selected.date).format('YYYY-MM-DD HH:mm')}</span>
               {selected.categories.map((c) => (
                 <Tag key={c.id}>{c.name}</Tag>
@@ -1153,7 +1153,7 @@ export const FigmemoPage: React.FC = () => {
                 张图 · {selected.exists ? '已下载' : '未下载'}
               </span>
             </div>
-            <hr className="my-4 border-gray-100" />
+            <hr className="my-4 border-app-border-1" />
 
             {detailLoading ? (
               <div className="flex justify-center py-16">
@@ -1171,7 +1171,7 @@ export const FigmemoPage: React.FC = () => {
                           trigger={['contextMenu']}
                           menu={localImageMenu(f)}
                         >
-                          <li className="lib-card-cv relative aspect-square bg-white rounded-md overflow-hidden border-[1px] border-gray-100 group">
+                          <li className="lib-card-cv relative aspect-square bg-app-surface rounded-md overflow-hidden border-[1px] border-app-border-1 group">
                             <LocalThumb
                               filePath={f.path}
                               alt={f.name}
@@ -1193,7 +1193,7 @@ export const FigmemoPage: React.FC = () => {
                           trigger={['contextMenu']}
                           menu={imageMenu(m)}
                         >
-                          <li className="lib-card-cv relative aspect-square bg-white rounded-md overflow-hidden border-[1px] border-gray-100 group">
+                          <li className="lib-card-cv relative aspect-square bg-app-surface rounded-md overflow-hidden border-[1px] border-app-border-1 group">
                             <Image
                               src={remoteFigImage(m.thumbUrl || m.url)}
                               alt={m.fileName || ''}
@@ -1243,7 +1243,7 @@ export const FigmemoPage: React.FC = () => {
           <div className="relative flex flex-col items-end gap-3">
             {/* 标签浮窗：绝对定位于按钮上方，不占位；带进/出场动画 */}
             <div
-              className={`absolute bottom-full right-0 mb-3 w-72 origin-bottom-right rounded-2xl bg-white/95 backdrop-blur shadow-2xl ring-1 ring-black/5 p-3 max-h-[70vh] overflow-y-auto transition-all duration-200 ease-out ${
+              className={`absolute bottom-full right-0 mb-3 w-72 origin-bottom-right rounded-2xl bg-app-white/95 backdrop-blur shadow-2xl ring-1 ring-app-text-1/5 p-3 max-h-[70vh] overflow-y-auto transition-all duration-200 ease-out ${
                 panelOpen
                   ? 'opacity-100 translate-y-0 scale-100'
                   : 'pointer-events-none opacity-0 translate-y-3 scale-95'
@@ -1253,7 +1253,7 @@ export const FigmemoPage: React.FC = () => {
                 文章标签
                 {tagSaving && <Spin size="small" className="ml-2" />}
                 <button
-                  className="ml-auto text-xs text-gray-400 hover:text-gray-700 transition-colors"
+                  className="ml-auto text-xs text-app-text-5 hover:text-app-text-2 transition-colors"
                   onClick={() => setPanelOpen(false)}
                 >
                   收起
@@ -1269,7 +1269,7 @@ export const FigmemoPage: React.FC = () => {
                 ];
                 return (
                   <div key={g.name} className="mb-3">
-                    <div className="text-xs text-gray-500 mb-1">
+                    <div className="text-xs text-app-text-4 mb-1">
                       {g.name}
                       {sel.length > 0 && (
                         <span className="ml-1 text-sky-500">{sel.length}</span>
@@ -1289,7 +1289,7 @@ export const FigmemoPage: React.FC = () => {
                             className={`rounded-full border px-2 py-0.5 text-xs leading-5 transition-colors ${
                               on
                                 ? 'border-sky-500 bg-sky-500 text-white'
-                                : 'border-gray-200 bg-white text-gray-600 hover:border-sky-400 hover:text-sky-600'
+                                : 'border-app-border-2 bg-app-surface text-app-text-3 hover:border-sky-400 hover:text-sky-600'
                             }`}
                           >
                             {v}
@@ -1311,13 +1311,13 @@ export const FigmemoPage: React.FC = () => {
                         onBlur={(e) => {
                           e.currentTarget.value = '';
                         }}
-                        className="w-20 rounded-full border border-dashed border-gray-300 bg-transparent px-2 py-0.5 text-xs leading-5 outline-none transition-all focus:w-28 focus:border-sky-400"
+                        className="w-20 rounded-full border border-dashed border-app-border-3 bg-transparent px-2 py-0.5 text-xs leading-5 outline-none transition-all focus:w-28 focus:border-sky-400"
                       />
                     </div>
                   </div>
                 );
               })}
-              <div className="flex items-center gap-1 border-t-[1px] border-gray-100 pt-2">
+              <div className="flex items-center gap-1 border-t-[1px] border-app-border-1 pt-2">
                 <Input
                   size="small"
                   placeholder="新建分类"
@@ -1335,7 +1335,7 @@ export const FigmemoPage: React.FC = () => {
 
             {/* 视觉标签编辑浮窗 */}
             <div
-              className={`absolute bottom-full right-0 mb-3 w-72 origin-bottom-right rounded-2xl bg-white/95 backdrop-blur shadow-2xl ring-1 ring-black/5 p-3 max-h-[70vh] overflow-y-auto transition-all duration-200 ease-out ${
+              className={`absolute bottom-full right-0 mb-3 w-72 origin-bottom-right rounded-2xl bg-app-white/95 backdrop-blur shadow-2xl ring-1 ring-app-text-1/5 p-3 max-h-[70vh] overflow-y-auto transition-all duration-200 ease-out ${
                 visionEditOpen
                   ? 'opacity-100 translate-y-0 scale-100'
                   : 'pointer-events-none opacity-0 translate-y-3 scale-95'
@@ -1344,14 +1344,14 @@ export const FigmemoPage: React.FC = () => {
               <div className="mb-2 flex items-center text-sm font-medium">
                 视觉标签（模型识别 · 可增删）
                 <button
-                  className="ml-auto text-xs text-gray-400 transition-colors hover:text-gray-700"
+                  className="ml-auto text-xs text-app-text-5 transition-colors hover:text-app-text-2"
                   onClick={() => setVisionEditOpen(false)}
                 >
                   收起
                 </button>
               </div>
               {curVisionItems.length === 0 ? (
-                <div className="text-xs text-gray-400">
+                <div className="text-xs text-app-text-5">
                   无（先点右下角 ⚡ 识别，或下面手动添加）
                 </div>
               ) : (
@@ -1379,7 +1379,7 @@ export const FigmemoPage: React.FC = () => {
                   })}
                 </div>
               )}
-              <div className="flex items-center gap-1 border-t-[1px] border-gray-100 pt-2">
+              <div className="flex items-center gap-1 border-t-[1px] border-app-border-1 pt-2">
                 <Select
                   size="small"
                   style={{ width: 76 }}
@@ -1430,7 +1430,7 @@ export const FigmemoPage: React.FC = () => {
                 setPanelOpen((v) => !v);
                 setVisionEditOpen(false);
               }}
-              className={`group relative flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg ring-1 ring-black/5 bg-gradient-to-br from-sky-400 to-blue-600 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
+              className={`group relative flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg ring-1 ring-app-text-1/5 bg-gradient-to-br from-sky-400 to-blue-600 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
                 panelOpen ? 'ring-2 ring-sky-300' : ''
               }`}
             >
@@ -1453,7 +1453,7 @@ export const FigmemoPage: React.FC = () => {
                 setVisionEditOpen((v) => !v);
                 setPanelOpen(false);
               }}
-              className={`group relative flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg ring-1 ring-black/5 bg-gradient-to-br from-sky-400 to-cyan-500 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
+              className={`group relative flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg ring-1 ring-app-text-1/5 bg-gradient-to-br from-sky-400 to-cyan-500 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
                 visionEditOpen ? 'ring-2 ring-sky-300' : ''
               }`}
             >
@@ -1472,10 +1472,10 @@ export const FigmemoPage: React.FC = () => {
               onClick={() =>
                 useFigmemoFavoritesStore.getState().toggle(selected.postId)
               }
-              className={`group flex h-12 w-12 items-center justify-center rounded-full shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
+              className={`group flex h-12 w-12 items-center justify-center rounded-full shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
                 selectedIsFav
                   ? 'bg-gradient-to-br from-pink-400 to-rose-500 text-white'
-                  : 'bg-white text-gray-500 hover:text-rose-500'
+                  : 'bg-app-surface text-app-text-4 hover:text-rose-500'
               }`}
             >
               {selectedIsFav ? (
@@ -1493,7 +1493,7 @@ export const FigmemoPage: React.FC = () => {
                 type="button"
                 title="返回列表"
                 onClick={backToList}
-                className="group flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95"
+                className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-4 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95"
               >
                 <ArrowLeftOutlined className="text-lg" />
               </button>
@@ -1504,7 +1504,7 @@ export const FigmemoPage: React.FC = () => {
               title="保存该文章"
               disabled={saving}
               onClick={savePost}
-              className="group flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95 disabled:opacity-60"
+              className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-4 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95 disabled:opacity-60"
             >
               {saving ? (
                 <LoadingOutlined className="text-lg" />
@@ -1522,7 +1522,7 @@ export const FigmemoPage: React.FC = () => {
                     .getState()
                     .openArticle('intel', String(selected.hpoi!.itemId))
                 }
-                className="group flex h-11 w-11 items-center justify-center rounded-full bg-white shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95"
+                className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95"
               >
                 <img
                   src={hpoiIcon as string}
@@ -1547,7 +1547,7 @@ export const FigmemoPage: React.FC = () => {
             type="button"
             title={sidebarOpen ? '收起标签' : '展开标签'}
             onClick={() => setSidebarOpen((v) => !v)}
-            className="self-center flex h-20 w-4 items-center justify-center rounded-md border-[1px] border-gray-200 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-ant-color-primary"
+            className="self-center flex h-20 w-4 items-center justify-center rounded-md border-[1px] border-app-border-2 bg-app-surface text-app-text-4 shadow-sm transition-colors hover:bg-app-hover hover:text-ant-color-primary"
           >
             {sidebarOpen ? <LeftOutlined /> : <RightOutlined />}
           </button>
@@ -1608,7 +1608,9 @@ export const FigmemoPage: React.FC = () => {
               placeholder="搜索标题"
               className="w-52"
             />
-            <span className="text-sm text-gray-400">{filtered.length} 篇</span>
+            <span className="text-sm text-app-text-5">
+              {filtered.length} 篇
+            </span>
             {visualSelected.length > 0 && (
               <Tag
                 color="blue"
@@ -1641,7 +1643,7 @@ export const FigmemoPage: React.FC = () => {
             </Button>
           </div>
           {visionPanelOpen && (
-            <div className="mb-3 rounded-md border border-gray-100 bg-gray-50/70 p-3 text-sm">
+            <div className="mb-3 rounded-md border border-app-border-1 bg-app-surface-2/70 p-3 text-sm">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="font-medium">视觉标签</span>
                 <Segmented
@@ -1658,26 +1660,26 @@ export const FigmemoPage: React.FC = () => {
                     清空（{visualSelected.length}）
                   </Button>
                 )}
-                <span className="text-xs text-gray-400">
+                <span className="text-xs text-app-text-5">
                   已识别 {visualMap.size} 篇
                 </span>
                 <button
                   type="button"
-                  className="ml-auto text-xs text-gray-400 transition-colors hover:text-gray-700"
+                  className="ml-auto text-xs text-app-text-5 transition-colors hover:text-app-text-2"
                   onClick={() => setVisionPanelOpen(false)}
                 >
                   收起 ▲
                 </button>
               </div>
               {visualTagGroups.length === 0 ? (
-                <div className="text-xs text-gray-400">
+                <div className="text-xs text-app-text-5">
                   还没有识别结果，先点右下角 ⚡ 识别
                 </div>
               ) : (
                 <div className="space-y-1.5">
                   {visualTagGroups.map(([cat, tags]) => (
                     <div key={cat} className="flex items-start gap-2">
-                      <span className="w-10 shrink-0 pt-0.5 text-xs text-gray-400">
+                      <span className="w-10 shrink-0 pt-0.5 text-xs text-app-text-5">
                         {cat}
                       </span>
                       <div className="flex flex-wrap gap-1.5">
@@ -1748,10 +1750,10 @@ export const FigmemoPage: React.FC = () => {
                       menu={menu}
                     >
                       <li
-                        className="lib-card-cv bg-white rounded-md border-[1px] border-gray-100 overflow-hidden group cursor-pointer"
+                        className="lib-card-cv bg-app-surface rounded-md border-[1px] border-app-border-1 overflow-hidden group cursor-pointer"
                         onClick={() => openPost(item, filtered)}
                       >
-                        <div className="relative h-[9rem] bg-gray-100">
+                        <div className="relative h-[9rem] bg-app-surface-2">
                           {item.coverPath ? (
                             <LocalThumb
                               filePath={item.coverPath}
@@ -1772,7 +1774,7 @@ export const FigmemoPage: React.FC = () => {
                               className="w-full h-full object-cover transition-transform group-hover:scale-105"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-gray-400 text-sm">
+                            <div className="w-full h-full flex items-center justify-center text-app-text-5 text-sm">
                               无封面
                             </div>
                           )}
@@ -1818,7 +1820,7 @@ export const FigmemoPage: React.FC = () => {
                           >
                             {item.title}
                           </p>
-                          <div className="text-xs text-gray-400 mt-1 flex items-center gap-1 flex-wrap">
+                          <div className="text-xs text-app-text-5 mt-1 flex items-center gap-1 flex-wrap">
                             <span>{dayjs(item.date).format('YYYY-MM-DD')}</span>
                             {item.categories[0] && (
                               <Tag className="!m-0 !text-xs">
@@ -1860,7 +1862,7 @@ export const FigmemoPage: React.FC = () => {
       {/* WD14 视觉识别：右下角两枚悬浮圆钮 + 进度 */}
       <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3">
         {visionProgress && (
-          <div className="flex items-center gap-3 rounded-full border border-gray-100 bg-white/95 px-3 py-2 shadow-lg">
+          <div className="flex items-center gap-3 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
             <Progress
               type="circle"
               size={34}
@@ -1877,7 +1879,7 @@ export const FigmemoPage: React.FC = () => {
               <div className="font-medium">
                 识别中 {visionProgress.index}/{visionProgress.total}
               </div>
-              <div className="max-w-[160px] truncate text-gray-400">
+              <div className="max-w-[160px] truncate text-app-text-5">
                 {visionProgress.currentTitle}
               </div>
             </div>
@@ -1907,7 +1909,7 @@ export const FigmemoPage: React.FC = () => {
             'relative flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-transform hover:scale-105 ' +
             (visionPanelOpen || visualSelected.length > 0
               ? 'bg-[#1677ff] text-white'
-              : 'border border-gray-100 bg-white text-gray-600')
+              : 'border border-app-border-1 bg-app-surface text-app-text-3')
           }
         >
           <SettingOutlined />

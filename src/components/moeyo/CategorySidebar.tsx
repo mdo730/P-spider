@@ -208,7 +208,7 @@ export const CategorySidebar: React.FC<Props> = ({
             {name}
           </span>
         )}
-        {count > 0 && <span className="text-xs text-gray-400">{count}</span>}
+        {count > 0 && <span className="text-xs text-app-text-5">{count}</span>}
         <Dropdown
           trigger={['click']}
           menu={{
@@ -232,7 +232,7 @@ export const CategorySidebar: React.FC<Props> = ({
         >
           <button
             aria-label="标签操作"
-            className="ml-auto opacity-0 group-hover:opacity-100 text-gray-400 hover:text-gray-700"
+            className="ml-auto opacity-0 group-hover:opacity-100 text-app-text-5 hover:text-app-text-2"
             onClick={(e) => e.stopPropagation()}
           >
             ⋯
@@ -245,9 +245,9 @@ export const CategorySidebar: React.FC<Props> = ({
   return (
     <aside
       aria-label="本地库标签"
-      className="w-60 shrink-0 flex flex-col bg-white border-[1px] border-gray-200 rounded-md overflow-hidden"
+      className="w-60 shrink-0 flex flex-col bg-app-surface border-[1px] border-app-border-2 rounded-md overflow-hidden"
     >
-      <div className="p-2 flex items-center gap-1 flex-wrap border-b-[1px] border-gray-100">
+      <div className="p-2 flex items-center gap-1 flex-wrap border-b-[1px] border-app-border-1">
         <Button
           size="small"
           type={
@@ -293,7 +293,7 @@ export const CategorySidebar: React.FC<Props> = ({
         </Button>
       </div>
 
-      <div className="p-2 flex items-center gap-1 flex-wrap border-b-[1px] border-gray-100">
+      <div className="p-2 flex items-center gap-1 flex-wrap border-b-[1px] border-app-border-1">
         <Button size="small" icon={<PlusOutlined />} onClick={openCreateRoot}>
           新建标签
         </Button>
@@ -326,7 +326,7 @@ export const CategorySidebar: React.FC<Props> = ({
 
       <div ref={treeBoxRef} className="flex-1 overflow-hidden py-1">
         {index.roots.length === 0 ? (
-          <p className="px-3 py-2 text-xs text-gray-300">暂无标签</p>
+          <p className="px-3 py-2 text-xs text-app-text-6">暂无标签</p>
         ) : (
           <Tree
             virtual
@@ -343,7 +343,7 @@ export const CategorySidebar: React.FC<Props> = ({
       </div>
 
       {filter.multi && filter.tagIds.length > 0 && (
-        <div className="p-2 border-t-[1px] border-gray-100 flex flex-wrap gap-1">
+        <div className="p-2 border-t-[1px] border-app-border-1 flex flex-wrap gap-1">
           {filter.tagIds.map((id) => (
             <Tag
               key={id}

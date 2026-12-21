@@ -189,7 +189,7 @@ const HpoiImg: React.FC<{
   const s = useRemoteImageSrc(src, { headers: HPOI_IMG_HEADERS });
   const body = !s ? (
     <div
-      className="rounded-md bg-gray-100"
+      className="rounded-md bg-app-surface-2"
       style={{ width: rest.width, height: rest.height }}
     />
   ) : (
@@ -380,15 +380,15 @@ const HpoiDetailView: React.FC<{
   }
 
   return (
-    <article className="bg-white rounded-md border-[1px] p-4">
+    <article className="bg-app-surface rounded-md border-[1px] p-4">
       <h1 className="text-xl font-bold">{detail.nameCN}</h1>
       {detail.nameJa && (
-        <p className="text-sm text-gray-500 mt-0.5">{detail.nameJa}</p>
+        <p className="text-sm text-app-text-4 mt-0.5">{detail.nameJa}</p>
       )}
 
       <div className="mt-4 flex flex-col md:flex-row gap-4 items-start">
         {detail.cover && (
-          <div className="md:w-[280px] md:h-[450px] shrink-0 rounded-md bg-gray-50 flex items-center justify-center overflow-hidden">
+          <div className="md:w-[280px] md:h-[450px] shrink-0 rounded-md bg-app-surface-2 flex items-center justify-center overflow-hidden">
             <HpoiImg
               src={detail.cover}
               className="max-h-full max-w-full object-contain"
@@ -402,8 +402,8 @@ const HpoiDetailView: React.FC<{
             <table className="text-sm w-full">
               <tbody>
                 {rows.map(([k, v]) => (
-                  <tr key={k} className="border-b-[1px] border-gray-100">
-                    <th className="text-gray-400 font-normal text-left align-top py-1.5 pr-3 whitespace-nowrap w-20">
+                  <tr key={k} className="border-b-[1px] border-app-border-1">
+                    <th className="text-app-text-5 font-normal text-left align-top py-1.5 pr-3 whitespace-nowrap w-20">
                       {k}
                     </th>
                     <td className="py-1.5">{v}</td>
@@ -421,13 +421,13 @@ const HpoiDetailView: React.FC<{
             {detail.ratingBars.length > 0 && (
               <>
                 <div className="flex items-baseline gap-1.5">
-                  <span className="text-gray-500">评分：</span>
+                  <span className="text-app-text-4">评分：</span>
                   <span className="text-3xl font-bold text-[#e6a23c]">
                     {detail.rating != null ? detail.rating : '—'}
                   </span>
                 </div>
                 {detail.ratingCount != null && (
-                  <div className="mb-2 text-xs text-gray-400">
+                  <div className="mb-2 text-xs text-app-text-5">
                     共有 {detail.ratingCount} 个评分
                   </div>
                 )}
@@ -442,7 +442,7 @@ const HpoiDetailView: React.FC<{
                         key={b.label}
                         className="flex h-full flex-1 flex-col items-center justify-end"
                       >
-                        <span className="mb-0.5 text-[10px] text-gray-500">
+                        <span className="mb-0.5 text-[10px] text-app-text-4">
                           {b.count}
                         </span>
                         <div
@@ -451,7 +451,7 @@ const HpoiDetailView: React.FC<{
                             height: `${Math.max(2, (b.count / max) * 78)}%`,
                           }}
                         />
-                        <span className="mt-1 text-[10px] text-gray-500">
+                        <span className="mt-1 text-[10px] text-app-text-4">
                           {b.label}
                         </span>
                       </div>
@@ -538,14 +538,14 @@ const HpoiDetailView: React.FC<{
                       }`}
                     />
                   </div>
-                  <div className="mt-2 text-center text-xs text-gray-400">
+                  <div className="mt-2 text-center text-xs text-app-text-5">
                     {p.time}
                   </div>
                   <div className="text-center text-sm font-medium text-ant-color-primary">
                     {p.event}
                   </div>
                   <div
-                    className="mt-1 text-center text-xs text-gray-600 line-clamp-2"
+                    className="mt-1 text-center text-xs text-app-text-3 line-clamp-2"
                     title={p.title}
                   >
                     {p.detail}
@@ -562,11 +562,11 @@ const HpoiDetailView: React.FC<{
           <h2 className="font-medium mb-2">商品介绍</h2>
           {detail.descriptionHtml ? (
             <div
-              className="text-sm leading-relaxed text-gray-700 [&_img]:max-w-full [&_p]:my-2"
+              className="text-sm leading-relaxed text-app-text-2 [&_img]:max-w-full [&_p]:my-2"
               dangerouslySetInnerHTML={{ __html: detail.descriptionHtml }}
             />
           ) : (
-            <p className="text-sm text-gray-600 whitespace-pre-wrap">
+            <p className="text-sm text-app-text-3 whitespace-pre-wrap">
               {detail.description}
             </p>
           )}
@@ -630,7 +630,7 @@ const HpoiDetailView: React.FC<{
         {exhLoading ? (
           <Spin size="small" />
         ) : !exh || exh.list.length === 0 ? (
-          <p className="text-sm text-gray-400">没有 ExHobby 图片</p>
+          <p className="text-sm text-app-text-5">没有 ExHobby 图片</p>
         ) : (
           <Image.PreviewGroup>
             <div className="flex flex-wrap gap-2">
@@ -657,10 +657,10 @@ const HpoiDetailView: React.FC<{
             {detail.albums.map((a) => (
               <li
                 key={a.id}
-                className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+                className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
                 onClick={() => onOpenAlbum?.(a)}
               >
-                <div className="relative aspect-[3/4] bg-gray-50">
+                <div className="relative aspect-[3/4] bg-app-surface-2">
                   <HpoiImg
                     src={a.cover}
                     className="w-full h-full object-cover"
@@ -703,7 +703,7 @@ const HpoiDetailView: React.FC<{
           {commentsLoading ? (
             <Spin size="small" />
           ) : !comments || comments.length === 0 ? (
-            <p className="text-sm text-gray-400">暂无评论</p>
+            <p className="text-sm text-app-text-5">暂无评论</p>
           ) : (
             <ul className="space-y-3">
               {comments.map((c) => (
@@ -713,13 +713,13 @@ const HpoiDetailView: React.FC<{
                     name={c.user?.nickname}
                   />
                   <div className="min-w-0">
-                    <div className="text-xs text-gray-400">
+                    <div className="text-xs text-app-text-5">
                       {c.user?.nickname || '匿名'}
                       {c.floor ? ` · ${c.floor}楼` : ''}
                       {c.addTime ? ` · ${c.addTime}` : ''}
                       {c.praiseCount ? ` · ♥ ${c.praiseCount}` : ''}
                     </div>
-                    <div className="whitespace-pre-wrap text-sm text-gray-700">
+                    <div className="whitespace-pre-wrap text-sm text-app-text-2">
                       {c.content}
                     </div>
                   </div>
@@ -742,10 +742,10 @@ const HobbyGrid: React.FC<{
     {cards.map((c) => (
       <li
         key={c.itemId}
-        className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+        className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
         onClick={() => onOpen(c)}
       >
-        <div className="aspect-square bg-gray-50">
+        <div className="aspect-square bg-app-surface-2">
           <HpoiImg
             src={hpoiAnyCoverUrl(c.cover)}
             className="w-full h-full object-cover"
@@ -786,10 +786,10 @@ const FloatButton: React.FC<{
     onClick={onClick}
     className={`group flex ${
       big ? 'h-12 w-12' : 'h-11 w-11'
-    } items-center justify-center rounded-full shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 disabled:opacity-60 ${
+    } items-center justify-center rounded-full shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 disabled:opacity-60 ${
       active
         ? 'bg-gradient-to-br from-pink-400 to-rose-500 text-white'
-        : 'bg-white text-gray-500 hover:text-ant-color-primary'
+        : 'bg-app-surface text-app-text-4 hover:text-ant-color-primary'
     }`}
   >
     {children}
@@ -867,7 +867,7 @@ const ThumbGrid: React.FC<{
       <li
         key={c.itemId}
         title={c.name}
-        className="w-20 h-20 bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm shrink-0"
+        className="w-20 h-20 bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm shrink-0"
         onClick={() => onOpen(c)}
       >
         <HpoiImg
@@ -889,10 +889,10 @@ const SearchGrid: React.FC<{
     {hits.map((h) => (
       <li
         key={`${h.kind}:${h.id}`}
-        className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+        className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
         onClick={() => onOpen(h)}
       >
-        <div className="aspect-square bg-gray-50">
+        <div className="aspect-square bg-app-surface-2">
           <HpoiImg
             src={hpoiAnyCoverUrl(h.cover)}
             className="w-full h-full object-cover"
@@ -904,7 +904,7 @@ const SearchGrid: React.FC<{
             {h.name}
           </p>
           {(h.companyName || h.category) && (
-            <p className="mt-1 text-[11px] text-gray-400 truncate">
+            <p className="mt-1 text-[11px] text-app-text-5 truncate">
               {[h.companyName, h.category].filter(Boolean).join(' · ')}
             </p>
           )}
@@ -1797,10 +1797,10 @@ export const IntelPage: React.FC = () => {
             {/* 头部：左=标题/信息/作者，右=关联条目 */}
             <div className="flex items-start justify-between gap-6">
               <div className="min-w-0 flex-1">
-                <h1 className="text-xl font-semibold leading-snug text-gray-900">
+                <h1 className="text-xl font-semibold leading-snug text-app-text-1">
                   {d?.name || albumSel.name}
                 </h1>
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-app-text-5">
                   {d?.hits != null && <span>浏览 {d.hits}</span>}
                   {d?.addTime && <span>{d.addTime}</span>}
                   {!!d?.r18 && <span className="text-red-500">R18</span>}
@@ -1812,7 +1812,7 @@ export const IntelPage: React.FC = () => {
                       name={d.user.nickname}
                       size={28}
                     />
-                    <span className="text-sm text-gray-700">
+                    <span className="text-sm text-app-text-2">
                       {d.user.nickname || '匿名'}
                     </span>
                     {d.user.userId != null && (
@@ -1830,7 +1830,7 @@ export const IntelPage: React.FC = () => {
               </div>
               {d && d.refs.length > 0 && (
                 <div className="w-[230px] shrink-0">
-                  <div className="mb-1.5 text-xs text-gray-400">关联条目</div>
+                  <div className="mb-1.5 text-xs text-app-text-5">关联条目</div>
                   <div className="space-y-2">
                     {d.refs.map((r) => (
                       <button
@@ -1844,16 +1844,16 @@ export const IntelPage: React.FC = () => {
                             cover: r.cover,
                           })
                         }
-                        className="flex w-full items-center gap-2 rounded-lg border border-gray-200 bg-white p-2 text-left transition-colors hover:border-gray-300 hover:shadow-sm"
+                        className="flex w-full items-center gap-2 rounded-lg border border-app-border-2 bg-app-surface p-2 text-left transition-colors hover:border-app-border-3 hover:shadow-sm"
                       >
-                        <span className="h-11 w-11 shrink-0 overflow-hidden rounded bg-gray-50">
+                        <span className="h-11 w-11 shrink-0 overflow-hidden rounded bg-app-surface-2">
                           <HpoiImg
                             src={hpoiAnyCoverUrl(r.cover)}
                             className="h-full w-full object-cover"
                             wrapperClassName="h-full w-full"
                           />
                         </span>
-                        <span className="min-w-0 flex-1 line-clamp-2 text-xs leading-snug text-gray-700">
+                        <span className="min-w-0 flex-1 line-clamp-2 text-xs leading-snug text-app-text-2">
                           {r.name}
                         </span>
                       </button>
@@ -1866,7 +1866,7 @@ export const IntelPage: React.FC = () => {
             {/* ExHobby 实物图（无图不显示） */}
             {albumExh && albumExh.list.length > 0 && (
               <section className="mt-7">
-                <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-gray-700">
+                <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-app-text-2">
                   ExHobby 实物图
                   {albumExh.url && (
                     <a
@@ -1894,7 +1894,7 @@ export const IntelPage: React.FC = () => {
             {/* 正文 */}
             {d?.body && (
               <section className="mt-7">
-                <p className="whitespace-pre-wrap text-[15px] leading-7 text-gray-800">
+                <p className="whitespace-pre-wrap text-[15px] leading-7 text-app-text-1">
                   {d.body}
                 </p>
               </section>
@@ -1907,10 +1907,10 @@ export const IntelPage: React.FC = () => {
               </div>
             ) : pics.length > 0 ? (
               <section className="mt-7">
-                <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-gray-700">
+                <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-app-text-2">
                   图片（{pics.length}）
                   {albumPics.length === 0 && (
-                    <span className="text-xs font-normal text-gray-400">
+                    <span className="text-xs font-normal text-app-text-5">
                       正文无图，取 ExHobby 首图作封面
                     </span>
                   )}
@@ -1962,10 +1962,10 @@ export const IntelPage: React.FC = () => {
             {related.items.map((it) => (
               <li
                 key={it.postId}
-                className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+                className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
                 onClick={() => jumpRelated(related.source, it.postId)}
               >
-                <div className="aspect-video bg-gray-50">
+                <div className="aspect-video bg-app-surface-2">
                   <HpoiImg
                     src={it.coverUrl}
                     className="w-full h-full object-cover"
@@ -2101,7 +2101,7 @@ export const IntelPage: React.FC = () => {
               }}
               options={ENTITY_LOCAL_ORDERS}
             />
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-app-text-5">
               本地种子 · 共 {entityLocalView.length} 件
             </span>
             <Segmented
@@ -2140,7 +2140,7 @@ export const IntelPage: React.FC = () => {
                   (o) => ({ label: HPOI_ORDER_LABEL[o], value: o }),
                 )}
               />
-              <span className="text-xs text-gray-400">
+              <span className="text-xs text-app-text-5">
                 按厂商筛选 · 已加载 {products.length} 件
               </span>
             </div>
@@ -2158,10 +2158,10 @@ export const IntelPage: React.FC = () => {
                   {seriesCards.map((s) => (
                     <li
                       key={s.id}
-                      className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+                      className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
                       onClick={() => void openEntity('series', s.id, s.name)}
                     >
-                      <div className="aspect-square bg-gray-50">
+                      <div className="aspect-square bg-app-surface-2">
                         <HpoiImg
                           src={hpoiAnyCoverUrl(s.cover)}
                           className="w-full h-full object-cover"
@@ -2209,10 +2209,10 @@ export const IntelPage: React.FC = () => {
                 {seriesCards.map((s) => (
                   <li
                     key={s.id}
-                    className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
+                    className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm"
                     onClick={() => void openEntity('series', s.id, s.name)}
                   >
-                    <div className="aspect-square bg-gray-50">
+                    <div className="aspect-square bg-app-surface-2">
                       <HpoiImg
                         src={hpoiAnyCoverUrl(s.cover)}
                         className="w-full h-full object-cover"
@@ -2242,7 +2242,7 @@ export const IntelPage: React.FC = () => {
         {entityLocal !== null &&
           entityTab === 'products' &&
           entityLocalView.length > 0 && (
-            <div className="shrink-0 flex items-center justify-center gap-3 border-t-[1px] border-gray-100 bg-white py-2">
+            <div className="shrink-0 flex items-center justify-center gap-3 border-t-[1px] border-app-border-1 bg-app-surface py-2">
               <Pagination
                 current={entityLocalPage}
                 pageSize={ENTITY_PAGE_SIZE}
@@ -2282,7 +2282,7 @@ export const IntelPage: React.FC = () => {
             {items.map((it) => (
               <li
                 key={it.itemId}
-                className="flex items-center gap-3 bg-white rounded-md border-[1px] p-3 cursor-pointer hover:shadow-sm"
+                className="flex items-center gap-3 bg-app-surface rounded-md border-[1px] p-3 cursor-pointer hover:shadow-sm"
                 onClick={() => openItem(it)}
               >
                 <HpoiImg
@@ -2294,11 +2294,13 @@ export const IntelPage: React.FC = () => {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <Tag color="blue">{it.eventLabel}</Tag>
-                    <span className="text-xs text-gray-400">{it.timeText}</span>
+                    <span className="text-xs text-app-text-5">
+                      {it.timeText}
+                    </span>
                   </div>
                   <p className="truncate">{it.title || it.shortName}</p>
                   {it.shortName && it.title && (
-                    <p className="text-sm text-gray-400 truncate">
+                    <p className="text-sm text-app-text-5 truncate">
                       {it.shortName}
                     </p>
                   )}
@@ -2329,7 +2331,7 @@ export const IntelPage: React.FC = () => {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {HPOI_ALBUM_CATEGORY_GROUPS.map((g, gi) => (
           <React.Fragment key={g.label}>
-            {gi > 0 && <span className="h-4 w-px bg-gray-200" />}
+            {gi > 0 && <span className="h-4 w-px bg-app-surface-3" />}
             <Segmented
               value={albumCategory}
               onChange={(v) => {
@@ -2350,7 +2352,7 @@ export const IntelPage: React.FC = () => {
         >
           刷新
         </Button>
-        <span className="text-xs text-gray-400">
+        <span className="text-xs text-app-text-5">
           登录后可访问 R18（设置 → 站点 → hpoi）
         </span>
       </div>
@@ -2366,10 +2368,10 @@ export const IntelPage: React.FC = () => {
             {albums.map((a) => (
               <li
                 key={a.itemId}
-                className="bg-white rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm group"
+                className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm group"
                 onClick={() => openAlbum(a)}
               >
-                <div className="relative aspect-square bg-gray-50">
+                <div className="relative aspect-square bg-app-surface-2">
                   <HpoiImg
                     src={hpoiAlbumCoverUrl(a.cover, 's')}
                     className="w-full h-full object-cover"
@@ -2388,7 +2390,7 @@ export const IntelPage: React.FC = () => {
                 </div>
                 <div className="p-2">
                   <p className="text-xs line-clamp-2 h-8">{a.name}</p>
-                  <p className="text-[11px] text-gray-400 truncate">
+                  <p className="text-[11px] text-app-text-5 truncate">
                     {a.user?.nickname || ''}
                   </p>
                 </div>
@@ -2418,7 +2420,7 @@ export const IntelPage: React.FC = () => {
               {SEARCH_KIND_LABEL[g.kind]}（{g.hits.length}）
             </h3>
             {g.hits.length === 0 ? (
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-app-text-5">
                 有收藏但不在离线索引中（可能是新条目，可先「更新词条库」）
               </p>
             ) : (
@@ -2506,7 +2508,7 @@ export const IntelPage: React.FC = () => {
       ) : (
         <>
           {searchFallback && (
-            <p className="text-xs text-gray-400 mb-2">
+            <p className="text-xs text-app-text-5 mb-2">
               本地索引无结果 → 在线搜索结果
             </p>
           )}
@@ -2523,7 +2525,7 @@ export const IntelPage: React.FC = () => {
                 className={`rounded-full border px-3 py-1 text-sm transition-colors ${
                   searchKind === k
                     ? 'border-ant-color-primary text-ant-color-primary font-medium'
-                    : 'border-gray-200 text-gray-600 hover:border-gray-300'
+                    : 'border-app-border-2 text-app-text-3 hover:border-app-border-3'
                 }`}
               >
                 {SEARCH_KIND_LABEL[k]}（{grouped[k]!.length}）
@@ -2584,7 +2586,7 @@ export const IntelPage: React.FC = () => {
                 }}
                 options={SEARCH_SORT_OPTIONS}
               />
-              <span className="text-xs text-gray-400">
+              <span className="text-xs text-app-text-5">
                 共 {searchView.length} 件
               </span>
             </div>

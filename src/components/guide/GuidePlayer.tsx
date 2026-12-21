@@ -56,23 +56,23 @@ export const GuidePlayer: React.FC = () => {
       onClick={close}
     >
       <div
-        className="w-[760px] max-w-full rounded-xl bg-white p-5 shadow-2xl"
+        className="w-[760px] max-w-full rounded-xl bg-app-surface p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between gap-2">
-          <span className="truncate text-xs text-gray-400">
+          <span className="truncate text-xs text-app-text-5">
             {multi ? chapter.title : ''}
           </span>
-          <span className="shrink-0 text-xs text-gray-400">
+          <span className="shrink-0 text-xs text-app-text-5">
             {safeSi + 1}/{steps.length}
           </span>
         </div>
 
-        <div className="mb-3 text-base font-bold text-gray-800">
+        <div className="mb-3 text-base font-bold text-app-text-1">
           {step.title}
         </div>
         <div className="mb-3">{step.render()}</div>
-        <p className="mb-4 text-sm leading-relaxed text-gray-600">
+        <p className="mb-4 text-sm leading-relaxed text-app-text-3">
           {step.desc}
         </p>
 

@@ -6,7 +6,13 @@ import {
 } from '@ant-design/icons';
 import { App, Breadcrumb, Button, Empty, Input, Modal, Select } from 'antd';
 import { dialog } from '@tauri-apps/api';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { PageHeader } from '../components/PageHeader';
 import {
   ALL_CATEGORY_ID,
@@ -25,9 +31,10 @@ import { useSettingsStore } from '../stores/settings';
 import {
   LibraryRootFolder,
   LibrarySubFolder,
-  fetchMtimes,
-  listRootFolders,
-  summarizeFolders,
+  RootSummaryProgress,
+  readRootSummaryCache,
+  summarizeLibraryRootProgressive,
+  writeRootSummaryCache,
 } from '../utils/library';
 
 /** 本地库：分类管理 saveDirBase 下的一级文件夹，浏览已下载媒体 */
@@ -51,6 +58,22 @@ export const LibraryPage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string>(ALL_CATEGORY_ID);
   const [rootFolders, setRootFolders] = useState<LibraryRootFolder[]>([]);
   const [loading, setLoading] = useState(false);
+  const [scanProgress, setScanProgress] = useState<RootSummaryProgress | null>(
+    null,
+  );
+  const [progressDelayed, setProgressDelayed] = useState(false);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const scanSeqRef = useRef(0);
+  const scanning = scanProgress !== null;
+  // 增量检查通常几百毫秒内完成：延迟一点再显示进度条，避免每次启动闪一下
+  useEffect(() => {
+    if (!scanning) {
+      setProgressDelayed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setProgressDelayed(true), 350);
+    return () => window.clearTimeout(timer);
+  }, [scanning]);
   const [keyword, setKeyword] = useState('');
   const [opened, setOpened] = useState<LibraryRootFolder | null>(null);
   /** 进详情时的文件夹顺序快照：打标签会让当前文件夹退出筛选，但上/下仍按快照走 */
@@ -109,28 +132,81 @@ export const LibraryPage: React.FC = () => {
   const loadFolders = useCallback(
     async (refresh = false) => {
       if (!rootPath) {
+        scanAbortRef.current?.abort();
         setRootFolders([]);
+        setScanProgress(null);
+        setLoading(false);
         return;
       }
-      setLoading(true);
+      // 使上一次未完成的扫描作废
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+      const seq = ++scanSeqRef.current;
+
+      // 先用上次会话持久化的摘要立即显示（不再每次启动都干等全量扫描）
+      const cached = refresh ? null : readRootSummaryCache(rootPath);
+      const hasCached = !!cached && cached.length > 0;
+      if (hasCached) {
+        setRootFolders(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+      setScanProgress({ done: 0, total: 0 });
+
       try {
-        const listed = await listRootFolders(rootPath);
-        const summarized = await summarizeFolders(listed, refresh);
-        const mtimes = await fetchMtimes(summarized.map((f) => f.path));
-        setRootFolders(
-          summarized.map((folder, index) => ({
-            ...folder,
-            mtime: mtimes[index] ?? undefined,
-          })),
+        const final = await summarizeLibraryRootProgressive(
+          rootPath,
+          {
+            onListed: (listed) => {
+              if (seq !== scanSeqRef.current) return;
+              setScanProgress({ done: 0, total: listed.length });
+              // 缓存里已不存在的文件夹先移除；新增的文件夹随扫描完成逐个出现
+              const validPaths = new Set(listed.map((f) => f.path));
+              setRootFolders((prev) => {
+                const kept = prev.filter((f) => validPaths.has(f.path));
+                return kept.length === prev.length ? prev : kept;
+              });
+              if (listed.length === 0) {
+                setRootFolders([]);
+                setLoading(false);
+              }
+            },
+            onFolder: (folder) => {
+              if (seq !== scanSeqRef.current) return;
+              setRootFolders((prev) => {
+                const idx = prev.findIndex((f) => f.path === folder.path);
+                if (idx >= 0) {
+                  const next = prev.slice();
+                  next[idx] = folder;
+                  return next;
+                }
+                return [...prev, folder];
+              });
+            },
+            onProgress: (p) => {
+              if (seq === scanSeqRef.current) setScanProgress(p);
+            },
+          },
+          controller.signal,
+          { cached, forceFull: refresh },
         );
+        if (seq !== scanSeqRef.current) return;
+        setRootFolders(final);
+        writeRootSummaryCache(rootPath, final);
       } catch (err: unknown) {
+        if (seq !== scanSeqRef.current) return;
         log.error(err);
         message.error(
           getErrorMessage(err) || '读取保存目录失败，请检查设置中的保存路径',
         );
-        setRootFolders([]);
+        if (!hasCached) setRootFolders([]);
       } finally {
-        setLoading(false);
+        if (seq === scanSeqRef.current) {
+          setLoading(false);
+          setScanProgress(null);
+        }
       }
     },
     [rootPath, message],
@@ -138,6 +214,9 @@ export const LibraryPage: React.FC = () => {
 
   useEffect(() => {
     loadFolders(false);
+    return () => {
+      scanAbortRef.current?.abort();
+    };
   }, [loadFolders]);
 
   const counts = useMemo(() => {
@@ -301,7 +380,7 @@ export const LibraryPage: React.FC = () => {
             aria-label={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
             title={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
             onClick={() => setSidebarCollapsed((v) => !v)}
-            className="flex w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-400 transition-colors hover:text-gray-800"
+            className="flex w-7 shrink-0 items-center justify-center rounded-md border border-app-border-2 bg-app-surface text-app-text-5 transition-colors hover:text-app-text-1"
           >
             {sidebarCollapsed ? <RightOutlined /> : <LeftOutlined />}
           </button>
@@ -348,6 +427,7 @@ export const LibraryPage: React.FC = () => {
                 isExternal={isExternal}
                 folders={filteredFolders}
                 loading={loading}
+                scanProgress={progressDelayed ? scanProgress : null}
                 keyword={keyword}
                 onKeywordChange={setKeyword}
                 onOpen={openFolder}
@@ -369,7 +449,7 @@ export const LibraryPage: React.FC = () => {
       >
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <span className="w-14 shrink-0 text-sm text-gray-500">名称</span>
+            <span className="w-14 shrink-0 text-sm text-app-text-4">名称</span>
             <Input
               value={newRootName}
               placeholder="给这个库起个名字"
@@ -377,7 +457,7 @@ export const LibraryPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-14 shrink-0 text-sm text-gray-500">目录</span>
+            <span className="w-14 shrink-0 text-sm text-app-text-4">目录</span>
             <Input
               value={newRootPath}
               placeholder="选择本地目录"
@@ -395,11 +475,11 @@ export const LibraryPage: React.FC = () => {
         footer={null}
         onCancel={() => setManageOpen(false)}
       >
-        <div className="mb-2 text-sm text-gray-500">
+        <div className="mb-2 text-sm text-app-text-4">
           下载目录（默认，不可移除）
         </div>
         {roots.length === 0 ? (
-          <div className="text-sm text-gray-400">还没有外部库根</div>
+          <div className="text-sm text-app-text-5">还没有外部库根</div>
         ) : (
           <div className="space-y-2">
             {roots.map((r) => (
@@ -411,7 +491,7 @@ export const LibraryPage: React.FC = () => {
                   className="w-40 shrink-0"
                 />
                 <span
-                  className="min-w-0 flex-1 truncate text-xs text-gray-400"
+                  className="min-w-0 flex-1 truncate text-xs text-app-text-5"
                   title={r.path}
                 >
                   {r.path}
@@ -423,7 +503,7 @@ export const LibraryPage: React.FC = () => {
             ))}
           </div>
         )}
-        <div className="mt-3 text-xs text-gray-400">
+        <div className="mt-3 text-xs text-app-text-5">
           移除只删除配置，不会删除磁盘里的文件。
         </div>
       </Modal>

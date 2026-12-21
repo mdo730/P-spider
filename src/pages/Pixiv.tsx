@@ -286,7 +286,7 @@ export const PixivPage: React.FC = () => {
             <>
               <section
                 aria-label="画师信息"
-                className="bg-white border-[1px] border-gray-300 rounded-md mt-4"
+                className="bg-app-surface border-[1px] border-app-border-3 rounded-md mt-4"
               >
                 <a
                   className="flex items-center p-4"
@@ -304,11 +304,11 @@ export const PixivPage: React.FC = () => {
                 </a>
               </section>
 
-              <section className="p-4 bg-white rounded-md mt-3 border-[1px] space-y-4">
+              <section className="p-4 bg-app-surface rounded-md mt-3 border-[1px] space-y-4">
                 <h2 className="font-bold">下载配置</h2>
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm text-gray-500">作品类型</span>
+                    <span className="text-sm text-app-text-4">作品类型</span>
                     <Checkbox.Group
                       value={filter.types}
                       onChange={(v) =>
@@ -318,7 +318,7 @@ export const PixivPage: React.FC = () => {
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-sm text-gray-500">时间范围</span>
+                    <span className="text-sm text-app-text-4">时间范围</span>
                     <DatePicker.RangePicker
                       value={filter.dateRange}
                       onChange={(v) =>
@@ -351,7 +351,7 @@ export const PixivPage: React.FC = () => {
                   </Button>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-sm text-gray-500">订阅追新</span>
+                  <span className="text-sm text-app-text-4">订阅追新</span>
                   <Select
                     value={subInterval}
                     onChange={setSubInterval}
@@ -390,11 +390,11 @@ export const PixivPage: React.FC = () => {
                       👀 观察
                     </Button>
                   )}
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     按上方「作品类型」勾选追新并自动下载，结果进时间流
                   </span>
                 </div>
-                <p className="text-xs text-gray-400">
+                <p className="text-xs text-app-text-5">
                   R18 内容需 pixiv 账号开启「R-18 表示」。ugoira 动图默认存
                   mp4， 勾选「GIF 转真 gif」时存 gif。
                 </p>
@@ -411,7 +411,7 @@ export const PixivPage: React.FC = () => {
             className="overflow-y-auto pb-10 h-[inherit]"
           >
             {loading && works.length === 0 ? (
-              <div className="py-10 text-center text-gray-400">
+              <div className="py-10 text-center text-app-text-5">
                 <LoadingOutlined className="mr-2" />
                 正在加载作品…
               </div>
@@ -427,7 +427,7 @@ export const PixivPage: React.FC = () => {
                   <li
                     key={work.id}
                     tabIndex={0}
-                    className="relative h-[12rem] overflow-hidden bg-white group"
+                    className="relative h-[12rem] overflow-hidden bg-app-surface group"
                   >
                     <div className="h-full">
                       <PixivThumb url={work.thumbUrl} alt={work.title} />
@@ -468,7 +468,7 @@ export const PixivPage: React.FC = () => {
               </div>
             )}
             {!hasMore && works.length > 0 && (
-              <p className="text-center text-sm text-gray-400 py-4">
+              <p className="text-center text-sm text-app-text-5 py-4">
                 已加载全部 {works.length} 件作品
               </p>
             )}

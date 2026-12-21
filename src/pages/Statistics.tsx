@@ -174,7 +174,7 @@ export const StatisticsPage: React.FC = () => {
       <PageHeader />
 
       <section className="space-y-4">
-        <div className="bg-white rounded-md p-4 border-[1px]">
+        <div className="bg-app-surface rounded-md p-4 border-[1px]">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-bold">每日新增下载量</h2>
             <Select
@@ -192,7 +192,7 @@ export const StatisticsPage: React.FC = () => {
             />
           ) : (
             <>
-              <div className="text-sm text-gray-400 mb-2">
+              <div className="text-sm text-app-text-5 mb-2">
                 近 {range} 天共新增{' '}
                 <span className="text-ant-color-primary font-bold">
                   {overallRangeCount}
@@ -221,7 +221,7 @@ export const StatisticsPage: React.FC = () => {
                     return (
                       <span
                         key={tick}
-                        className="absolute right-1 text-xs text-gray-400 leading-none"
+                        className="absolute right-1 text-xs text-app-text-5 leading-none"
                         style={style}
                       >
                         {tick}
@@ -235,7 +235,7 @@ export const StatisticsPage: React.FC = () => {
                     {ticks.map((tick) => (
                       <div
                         key={tick}
-                        className="absolute left-0 right-0 border-t border-dashed border-gray-200"
+                        className="absolute left-0 right-0 border-t border-dashed border-app-border-2"
                         style={{ bottom: `${(tick / axisMax) * 100}%` }}
                       />
                     ))}
@@ -251,7 +251,7 @@ export const StatisticsPage: React.FC = () => {
                             'flex-1 rounded-t transition-all cursor-pointer',
                             count > 0
                               ? 'bg-ant-color-primary hover:opacity-80'
-                              : 'bg-gray-100',
+                              : 'bg-app-surface-2',
                           )}
                           style={{
                             height: `${Math.max((count / axisMax) * 100, 2)}%`,
@@ -263,7 +263,7 @@ export const StatisticsPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <div className="flex justify-between text-xs text-gray-400 mt-1">
+              <div className="flex justify-between text-xs text-app-text-5 mt-1">
                 <span>{dateKeys[0]}</span>
                 <span>{dateKeys[Math.floor(dateKeys.length / 2)]}</span>
                 <span>{dateKeys[dateKeys.length - 1]}</span>
@@ -272,10 +272,10 @@ export const StatisticsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="bg-white rounded-md p-4 border-[1px]">
+        <div className="bg-app-surface rounded-md p-4 border-[1px]">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-bold">订阅新增排行</h2>
-            <span className="text-sm text-gray-400">
+            <span className="text-sm text-app-text-5">
               按近 {range} 天新增量排序
             </span>
           </div>
@@ -307,7 +307,7 @@ export const StatisticsPage: React.FC = () => {
                         >
                           {row.displayName || row.username}
                         </a>
-                        <span className="text-gray-400 text-xs ml-1">
+                        <span className="text-app-text-5 text-xs ml-1">
                           @{row.username}
                         </span>
                       </>

@@ -11,8 +11,11 @@ import { useSettingsStore } from '../stores/settings';
 import { useUpdateStore } from '../stores/update';
 import {
   SIDEBAR_GRADIENT,
+  SIDEBAR_GRADIENT_DARK,
   SIDEBAR_GRADIENT_SPECTATOR,
+  SIDEBAR_GRADIENT_SPECTATOR_DARK,
 } from '../constants/antd-theme';
+import { useEffectiveTheme } from '../utils/theme';
 import { Account } from './Account';
 
 interface SideBarItemProps {
@@ -42,7 +45,7 @@ const Item: React.FC<SideBarItemProps> = ({ route, active, dot, iconOnly }) => {
             ? 'flex h-11 w-11 items-center justify-center rounded-md'
             : 'block w-full py-2 px-4 rounded-r-md',
           active
-            ? 'bg-ant-color-white text-ant-color-primary'
+            ? 'sidebar-item-active'
             : 'bg-transparent hover:bg-[rgba(255,255,255,0.2)] ',
         )}
         onClick={() => {
@@ -92,7 +95,15 @@ export const SideBar: React.FC = () => {
   const order = useSettingsStore((s) => s.sidebar?.order || []);
   const iconOnly = useSettingsStore((s) => s.sidebar?.iconOnly === true);
   const spectator = useSettingsStore((s) => s.app?.spectator === true);
-  const gradient = spectator ? SIDEBAR_GRADIENT_SPECTATOR : SIDEBAR_GRADIENT;
+  const effectiveTheme = useEffectiveTheme();
+  const gradient =
+    effectiveTheme === 'dark'
+      ? spectator
+        ? SIDEBAR_GRADIENT_SPECTATOR_DARK
+        : SIDEBAR_GRADIENT_DARK
+      : spectator
+        ? SIDEBAR_GRADIENT_SPECTATOR
+        : SIDEBAR_GRADIENT;
 
   const routes = applySidebarOrder(order).filter(
     (r) =>

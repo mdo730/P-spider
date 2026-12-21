@@ -26,7 +26,7 @@ pnpm lint              # prettier + eslint
 - **除非用户明确要求打包，否则不主动打包**。只改代码 + 跑 typeCheck/eslint 验证即可。
 - 用户会一次性提完所有要改的功能，攒够再打包。**不要每改一处就打一次包**。
 - 用户没提"打包"时，所有改动停留在代码层面，等用户说打包才执行 `pnpm tauri build`。
-- **打包后同步绿色版**：把产物复制到 `E:\OPENCODE\P-Spider 绿色版\`——
+- **打包后同步绿色版**：把产物复制到 `D:\Google_Antigravity\p-spiderlite\p-spider-packed\`——
   `src-tauri/target/release/P-Spider.exe`（绿色版主程序，必须与同目录 `aria2c.exe` 同放）
   和 `src-tauri/target/release/bundle/nsis/P-Spider_<版本>_x64-setup.exe`（安装包）。
 

@@ -130,7 +130,7 @@ export const PostListGridView: React.FC = () => {
             <li
               tabIndex={0}
               key={media.id}
-              className="relative h-[12rem] overflow-hidden bg-white group"
+              className="relative h-[12rem] overflow-hidden bg-app-surface group"
             >
               <div className="h-full">
                 <img
@@ -177,7 +177,7 @@ export const PostListGridView: React.FC = () => {
         })}
         {postList.loading && mediaList.length > 0 && (
           <li
-            className="h-[15rem] flex items-center justify-center bg-white"
+            className="h-[15rem] flex items-center justify-center bg-app-surface"
             tabIndex={0}
           >
             <LoadingOutlined

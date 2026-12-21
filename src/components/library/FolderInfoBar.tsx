@@ -53,7 +53,7 @@ const CategoryChecklist: React.FC<CategoryChecklistProps> = ({
       return (
         <div key={category.id}>
           <label
-            className="flex items-center gap-2 rounded px-1 py-1 hover:bg-gray-50"
+            className="flex items-center gap-2 rounded px-1 py-1 hover:bg-app-hover"
             style={{ paddingLeft: 4 + depth * 14 }}
           >
             <Checkbox
@@ -133,10 +133,10 @@ export const FolderInfoBar: React.FC<Props> = ({
 
   const tagContent = (
     <div className="w-64">
-      <div className="mb-2 text-xs text-gray-400">勾选标签（可多选）</div>
+      <div className="mb-2 text-xs text-app-text-5">勾选标签（可多选）</div>
       <div className="max-h-64 overflow-y-auto pr-1">
         {categories.length === 0 ? (
-          <div className="py-2 text-xs text-gray-300">还没有标签</div>
+          <div className="py-2 text-xs text-app-text-6">还没有标签</div>
         ) : (
           <CategoryChecklist
             categories={categories}
@@ -145,7 +145,7 @@ export const FolderInfoBar: React.FC<Props> = ({
           />
         )}
       </div>
-      <div className="mt-2 flex items-center gap-1 border-t border-gray-100 pt-2">
+      <div className="mt-2 flex items-center gap-1 border-t border-app-border-1 pt-2">
         <Input
           size="small"
           value={newTag}
@@ -185,7 +185,7 @@ export const FolderInfoBar: React.FC<Props> = ({
   };
 
   return (
-    <div className="mb-2 flex h-9 items-center gap-1 rounded-md border-[1px] border-gray-100 bg-white px-1.5">
+    <div className="mb-2 flex h-9 items-center gap-1 rounded-md border-[1px] border-app-border-1 bg-app-surface px-1.5">
       <Button
         size="small"
         type="text"
@@ -195,14 +195,14 @@ export const FolderInfoBar: React.FC<Props> = ({
         onClick={onPrev}
       />
       <span
-        className="max-w-[15rem] shrink-0 truncate text-sm font-medium text-gray-700"
+        className="max-w-[15rem] shrink-0 truncate text-sm font-medium text-app-text-2"
         title={folderName}
       >
         {folderName}
       </span>
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {categoryIds.length === 0 ? (
-          <span className="shrink-0 text-xs text-gray-300">暂无标签</span>
+          <span className="shrink-0 text-xs text-app-text-6">暂无标签</span>
         ) : (
           visibleTagIds.map((id) => {
             const category = categories.find((c) => c.id === id);

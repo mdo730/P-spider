@@ -4,10 +4,36 @@ import { Image } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { toAssetUrl } from '../../utils/asset';
 import {
+  deleteCachedThumb,
   generateImageThumbUrl,
   generateVideoThumbUrl,
-  getCachedThumbUrl,
 } from '../../utils/thumbnail';
+
+/**
+ * 缩略图生成失败回退原图时的全局并发上限：
+ * 超大图/不支持格式直接交给 <img> 解码会吃大量内存，限制同时在途的原图数量。
+ */
+const MAX_ORIGINAL_FALLBACK = 2;
+let activeFallbacks = 0;
+const fallbackQueue: (() => void)[] = [];
+
+function acquireOriginalFallback(): Promise<() => void> {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const next = fallbackQueue.shift();
+    if (next) next();
+    else activeFallbacks -= 1;
+  };
+  if (activeFallbacks < MAX_ORIGINAL_FALLBACK) {
+    activeFallbacks += 1;
+    return Promise.resolve(release);
+  }
+  return new Promise<() => void>((resolve) => {
+    fallbackQueue.push(() => resolve(release));
+  });
+}
 
 interface Props {
   filePath?: string;
@@ -46,7 +72,7 @@ function getSharedObserver(): IntersectionObserver {
         }
       }
     },
-    { rootMargin: '400px' },
+    { rootMargin: '150px' },
   );
   return sharedObserver;
 }
@@ -81,16 +107,46 @@ export const LocalThumb: React.FC<Props> = React.memo(
     const [visible, setVisible] = useState(false);
     const [src, setSrc] = useState<string>();
     const [failed, setFailed] = useState(false);
+    const [retryToken, setRetryToken] = useState(0);
+    const retriedRef = useRef(false);
+    const fallbackActiveRef = useRef(false);
+    const releaseFallbackRef = useRef<(() => void) | null>(null);
+    const releaseFallback = () => {
+      const release = releaseFallbackRef.current;
+      if (release) {
+        releaseFallbackRef.current = null;
+        release();
+      }
+    };
 
     const handleError = () => {
+      // 缓存缩略图损坏/缺失：清掉该缓存并自动重生成一次（避免永久显示「无图」）
+      if (!fallbackActiveRef.current && !retriedRef.current && filePath) {
+        retriedRef.current = true;
+        releaseFallback();
+        setSrc(undefined);
+        setFailed(false);
+        void deleteCachedThumb(filePath).finally(() =>
+          setRetryToken((n) => n + 1),
+        );
+        return;
+      }
+      releaseFallback();
       setFailed(true);
       onError?.();
+    };
+
+    const handleLoad = () => {
+      // 原图回退已开始解码/加载完成：释放并发槽，允许下一张回退
+      releaseFallback();
     };
 
     useEffect(() => {
       setSrc(undefined);
       setVisible(false);
       setFailed(false);
+      retriedRef.current = false;
+      fallbackActiveRef.current = false;
       if (!filePath) return;
       const el = containerRef.current;
       if (!el) return;
@@ -101,31 +157,56 @@ export const LocalThumb: React.FC<Props> = React.memo(
       if (!filePath || !visible) return;
       let cancelled = false;
       (async () => {
-        const cached = await getCachedThumbUrl(filePath);
-        if (cancelled) return;
-        if (cached) {
-          setSrc(cached);
-          return;
-        }
+        // generateImageThumbUrl / generateVideoThumbUrl 内部会先查缓存
         const generated =
           kind === 'video'
             ? // 视频走 Rust ffmpeg 取帧（约 0.15s/个，写缓存）
               await generateVideoThumbUrl(filePath)
             : await generateImageThumbUrl(filePath);
         if (cancelled) return;
+        if (generated) {
+          fallbackActiveRef.current = false;
+          setSrc(generated);
+          return;
+        }
         // 视频无缩略图时不回退原文件（<img> 放不了视频），交给外层占位/播放按钮
-        setSrc(
-          generated || (kind === 'video' ? undefined : toAssetUrl(filePath)),
-        );
+        if (kind === 'video') return;
+        const release = await acquireOriginalFallback();
+        if (cancelled) {
+          release();
+          return;
+        }
+        releaseFallbackRef.current = release;
+        fallbackActiveRef.current = true;
+        setSrc(toAssetUrl(filePath));
       })();
       return () => {
         cancelled = true;
+        releaseFallback();
       };
-    }, [filePath, visible, kind]);
+    }, [filePath, visible, kind, retryToken]);
+
+    // 原图回退时监听原生 img 加载/失败以释放并发槽（antd Image 不透传外部 onLoad）
+    useEffect(() => {
+      if (!src || !releaseFallbackRef.current) return;
+      const img = containerRef.current?.querySelector('img');
+      if (!img) return;
+      if (img.complete && img.naturalWidth > 0) {
+        releaseFallback();
+        return;
+      }
+      const done = () => releaseFallback();
+      img.addEventListener('load', done);
+      img.addEventListener('error', done);
+      return () => {
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+      };
+    }, [src]);
 
     const placeholder = (
       <div
-        className={`flex items-center justify-center bg-gray-100 text-gray-400 ${
+        className={`flex items-center justify-center bg-app-surface-2 text-app-text-5 ${
           wrapperClassName || 'w-full h-full'
         }`}
       >
@@ -135,7 +216,7 @@ export const LocalThumb: React.FC<Props> = React.memo(
 
     const brokenPlaceholder = (
       <div
-        className={`flex items-center justify-center bg-gray-100 text-gray-400 ${
+        className={`flex items-center justify-center bg-app-surface-2 text-app-text-5 ${
           wrapperClassName || 'w-full h-full'
         }`}
       >
@@ -161,13 +242,14 @@ export const LocalThumb: React.FC<Props> = React.memo(
               className={className}
               wrapperClassName="w-full h-full"
               onError={handleError}
+              onLoad={handleLoad}
               preview={{
                 src: filePath ? toAssetUrl(filePath) : undefined,
                 mask: <EyeOutlined />,
               }}
             />
             {!src && (
-              <div className="absolute inset-0 flex items-center justify-center bg-gray-100 text-gray-400">
+              <div className="absolute inset-0 flex items-center justify-center bg-app-surface-2 text-app-text-5">
                 {filePath ? <LoadingOutlined /> : '无图'}
               </div>
             )}
@@ -179,6 +261,7 @@ export const LocalThumb: React.FC<Props> = React.memo(
             loading="lazy"
             className={className}
             onError={handleError}
+            onLoad={handleLoad}
           />
         ) : (
           placeholder

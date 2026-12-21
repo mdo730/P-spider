@@ -1,6 +1,7 @@
-import { fs } from '@tauri-apps/api';
+import { fs, invoke } from '@tauri-apps/api';
 import type { FileEntry } from '@tauri-apps/api/fs';
 import { PlatformSource } from '../../platforms';
+import { fetchMtimes } from './ipc';
 
 let _log: ICategoriedLogger;
 
@@ -233,6 +234,14 @@ export function clearFolderSummaryCache(): void {
   folderSummaryCache.clear();
 }
 
+/** 是否在 Tauri 桌面环境（v1 注入 __TAURI__，v2 注入 __TAURI_INTERNALS__） */
+function isTauriEnv(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    ('__TAURI__' in window || '__TAURI_INTERNALS__' in window)
+  );
+}
+
 /**
  * 从「本地库」排除的外部根目录：fig-memo / moeyo 都有独立选项卡 + 独立标签树/收藏，
  * 只是物理上保存在 saveDirBase 下，不应混入本地库（文件夹网格 / 一键缩略图 / 联网溯源）。
@@ -308,8 +317,8 @@ export async function summarizeFolders(
   return result;
 }
 
-/** 扫描目录：递归媒体文件 + 直接子文件夹汇总（一次 readDir 完成） */
-export async function scanDirectory(dir: string): Promise<DirectoryContent> {
+/** 旧版扫描：前端 fs.readDir 递归（浏览器预览 / Rust 命令不可用时兜底） */
+async function scanDirectoryLegacy(dir: string): Promise<DirectoryContent> {
   const entries = await fs.readDir(dir, { recursive: true });
   const directDirs = entries.filter((entry) => Array.isArray(entry.children));
 
@@ -346,4 +355,209 @@ export async function scanDirectory(dir: string): Promise<DirectoryContent> {
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
   return { files, rootFiles, folders };
+}
+
+/**
+ * 扫描目录：递归库文件（含 mtime）+ 根目录散落文件 + 直接子文件夹汇总。
+ * 桌面端优先走 Rust `scan_library_dir`（不把整棵目录树的 FileEntry 序列化进 JS，且一次带回 mtime）。
+ */
+export async function scanDirectory(dir: string): Promise<DirectoryContent> {
+  if (isTauriEnv()) {
+    try {
+      const rust = await invoke<DirectoryContent>('scan_library_dir', { dir });
+      if (rust && Array.isArray(rust.files)) {
+        return {
+          files: rust.files || [],
+          rootFiles: rust.rootFiles || [],
+          folders: rust.folders || [],
+        };
+      }
+    } catch (err) {
+      log().warn('scan_library_dir failed, fallback to fs.readDir', err);
+    }
+  }
+  const legacy = await scanDirectoryLegacy(dir);
+  if (!isTauriEnv()) return legacy;
+  const paths = [
+    ...legacy.folders.map((f) => f.path),
+    ...legacy.files.map((f) => f.path),
+    ...legacy.rootFiles.map((f) => f.path),
+  ];
+  const mtimes = await fetchMtimes(paths);
+  const folderCount = legacy.folders.length;
+  return {
+    folders: legacy.folders.map((folder, index) => ({
+      ...folder,
+      mtime: mtimes[index] ?? undefined,
+    })),
+    files: legacy.files.map((file, index) => ({
+      ...file,
+      mtime: mtimes[folderCount + index] ?? undefined,
+    })),
+    rootFiles: legacy.rootFiles.map((file, index) => ({
+      ...file,
+      mtime: mtimes[folderCount + legacy.files.length + index] ?? undefined,
+    })),
+  };
+}
+
+export interface RootSummaryProgress {
+  done: number;
+  total: number;
+  /** 最近完成/正在扫描的文件夹名 */
+  current?: string;
+}
+
+export interface RootSummaryHandlers {
+  /** 列出根目录一级文件夹后立即回调（可先渲染/清理旧缓存） */
+  onListed?: (listed: LibraryRootFolder[]) => void;
+  /** 每完成一个一级文件夹汇总回调（渐进式更新 UI） */
+  onFolder?: (folder: LibraryRootFolder) => void;
+  onProgress?: (progress: RootSummaryProgress) => void;
+}
+
+const ROOT_SUMMARY_CACHE_PREFIX = 'p-spider.libraryRootSummary.v1:';
+
+/** 读取上次会话持久化的根目录摘要（同步，进入本地库可立即显示，无需等待扫描） */
+export function readRootSummaryCache(
+  rootPath: string,
+): LibraryRootFolder[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(`${ROOT_SUMMARY_CACHE_PREFIX}${rootPath}`);
+    if (!raw) return null;
+    const list = JSON.parse(raw) as unknown;
+    if (!Array.isArray(list)) return null;
+    return list.filter((item): item is LibraryRootFolder => {
+      if (!item || typeof item !== 'object') return false;
+      const rec = item as Partial<LibraryRootFolder>;
+      return (
+        typeof rec.path === 'string' &&
+        typeof rec.name === 'string' &&
+        typeof rec.mediaCount === 'number'
+      );
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** 持久化根目录摘要到 localStorage（下次启动秒开，随后台刷新更新） */
+export function writeRootSummaryCache(
+  rootPath: string,
+  folders: LibraryRootFolder[],
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      `${ROOT_SUMMARY_CACHE_PREFIX}${rootPath}`,
+      JSON.stringify(folders),
+    );
+  } catch (err) {
+    log().warn('writeRootSummaryCache failed', err);
+  }
+}
+
+/**
+ * 渐进式汇总根目录下一级文件夹（媒体数/封面/mtime/平台启发式）。
+ * 桌面端：先快速列出文件夹，再并发 4 路调用 Rust `summarize_library_folder`，
+ * 每个文件夹完成即回调 onFolder / onProgress，界面上卡片逐个更新、进度条实时推进。
+ * 浏览器预览/命令不可用：退回旧版 fs.readDir 全量汇总。
+ */
+export interface RootSummaryOptions {
+  /** 上次会话持久化的摘要：目录 mtime 未变时跳过递归扫描（增量刷新） */
+  cached?: LibraryRootFolder[] | null;
+  /** 手动「刷新」：忽略缓存强制全量重扫 */
+  forceFull?: boolean;
+}
+
+export async function summarizeLibraryRootProgressive(
+  rootPath: string,
+  handlers: RootSummaryHandlers = {},
+  signal?: AbortSignal,
+  options: RootSummaryOptions = {},
+): Promise<LibraryRootFolder[]> {
+  const listed = await listRootFolders(rootPath);
+  if (signal?.aborted) return [];
+  const base: LibraryRootFolder[] = listed.map((f) => ({
+    ...f,
+    mediaCount: 0,
+  }));
+  const total = base.length;
+  handlers.onListed?.(base);
+  handlers.onProgress?.({ done: 0, total });
+  if (total === 0) return [];
+
+  if (!isTauriEnv()) {
+    return summarizeFolders(base, true, (folder) => {
+      if (signal?.aborted) return;
+      handlers.onFolder?.(folder);
+    });
+  }
+
+  const cachedByPath = new Map<string, LibraryRootFolder>();
+  if (!options.forceFull && options.cached) {
+    for (const folder of options.cached) cachedByPath.set(folder.path, folder);
+  }
+  const byPath = new Map<string, LibraryRootFolder>();
+  let done = 0;
+  let lastProgressAt = 0;
+  // 进度回调节流：增量检查 231 个文件夹只需 stat，逐条 setState 会拖慢到 1 秒以上
+  const emitProgress = (current: string, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastProgressAt < 80) return;
+    lastProgressAt = now;
+    handlers.onProgress?.({ done, total, current });
+  };
+  await mapLimit(base, 4, async (folder) => {
+    if (signal?.aborted) return;
+    const cached = cachedByPath.get(folder.path);
+    const expectedMtime = cached?.mtime ?? null;
+    try {
+      const summary = await invoke<LibraryRootFolder | null>(
+        'summarize_library_folder',
+        { dir: folder.path, expectedMtime },
+      );
+      if (signal?.aborted) return;
+      if (summary) {
+        const merged: LibraryRootFolder = {
+          ...folder,
+          ...summary,
+          name: folder.name || summary.name,
+          path: folder.path,
+        };
+        byPath.set(folder.path, merged);
+        handlers.onFolder?.(merged);
+      } else if (cached) {
+        // mtime 未变：Rust 端未做递归遍历，直接沿用上次摘要
+        byPath.set(folder.path, {
+          ...cached,
+          name: folder.name || cached.name,
+          path: folder.path,
+        });
+      }
+    } catch (err) {
+      log().warn('summarize_library_folder failed, fallback', folder.path, err);
+      try {
+        const summary = await summarizeFolder(folder.path, true);
+        if (summary && !signal?.aborted) {
+          const merged: LibraryRootFolder = { ...folder, ...summary };
+          byPath.set(folder.path, merged);
+          handlers.onFolder?.(merged);
+        }
+      } catch {
+        // 单个文件夹失败不影响其它
+      }
+    } finally {
+      done += 1;
+      if (!signal?.aborted) {
+        emitProgress(folder.name, done === total);
+      }
+    }
+  });
+
+  if (signal?.aborted) return [];
+  return base
+    .map((f) => byPath.get(f.path))
+    .filter((f): f is LibraryRootFolder => !!f);
 }

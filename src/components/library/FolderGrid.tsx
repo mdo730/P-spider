@@ -50,11 +50,13 @@ import {
   FolderSortKey,
   LibraryFile,
   LibraryRootFolder,
+  RootSummaryProgress,
   getMediaKind,
   readTraceMap,
   sortFolders,
 } from '../../utils/library';
 import { showInFolder } from '../../utils/shell';
+import { prefetchCachedThumbs } from '../../utils/thumbnail';
 import { useSelection } from '../../hooks/useSelection';
 import { VisionFilterPanel } from './VisionFilterPanel';
 import { FileGrid } from './FileGrid';
@@ -73,6 +75,8 @@ interface Props {
   isExternal: boolean;
   folders: LibraryRootFolder[];
   loading: boolean;
+  /** 后台逐文件夹扫描进度（有值时展示进度条） */
+  scanProgress?: RootSummaryProgress | null;
   keyword: string;
   onKeywordChange: (value: string) => void;
   onOpen: (folder: LibraryRootFolder) => void;
@@ -127,6 +131,7 @@ export const FolderGrid: React.FC<Props> = ({
   isExternal,
   folders,
   loading,
+  scanProgress,
   keyword,
   onKeywordChange,
   onOpen,
@@ -330,6 +335,15 @@ export const FolderGrid: React.FC<Props> = ({
       ),
     [displayFolders, page],
   );
+
+  // 当前页文件夹封面缓存批量预查（一次 IPC 替代逐张 exists）
+  useEffect(() => {
+    const paths: string[] = [];
+    for (const folder of pagedFolders) {
+      if (folder.coverPath) paths.push(folder.coverPath);
+    }
+    if (paths.length > 0) void prefetchCachedThumbs(paths);
+  }, [pagedFolders]);
 
   const {
     selected,
@@ -575,7 +589,7 @@ export const FolderGrid: React.FC<Props> = ({
           placeholder="筛选文件夹名"
           className="w-56"
         />
-        <span className="text-sm text-gray-400 shrink-0 whitespace-nowrap">
+        <span className="text-sm text-app-text-5 shrink-0 whitespace-nowrap">
           {folders.length} 个文件夹
           {visualSelected.length > 0 ? ` · 命中 ${mediaFiles.length} 张图` : ''}
         </span>
@@ -617,7 +631,7 @@ export const FolderGrid: React.FC<Props> = ({
           视觉筛选
           {visualSelected.length > 0 ? ` ${visualSelected.length}` : ''}
         </Button>
-        <span className="text-sm text-gray-400 shrink-0 whitespace-nowrap">
+        <span className="text-sm text-app-text-5 shrink-0 whitespace-nowrap">
           排序
         </span>
         <SortSelect
@@ -625,10 +639,42 @@ export const FolderGrid: React.FC<Props> = ({
           onChange={(v) => setSort(v as FolderSortKey)}
           options={FOLDER_SORT_OPTIONS}
         />
-        <Button icon={<ReloadOutlined />} onClick={onRefresh} loading={loading}>
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={onRefresh}
+          loading={loading || !!scanProgress}
+        >
           刷新
         </Button>
       </div>
+
+      {scanProgress && (
+        <div className="mb-3 flex items-center gap-3 rounded-md border border-app-border-1 bg-app-surface px-3 py-2">
+          <span className="shrink-0 text-xs text-app-text-4">
+            正在扫描本地库
+          </span>
+          <Progress
+            className="!m-0 flex-1"
+            size="small"
+            status="active"
+            showInfo={false}
+            percent={
+              scanProgress.total > 0
+                ? Math.min(
+                    100,
+                    Math.round((scanProgress.done / scanProgress.total) * 100),
+                  )
+                : 0
+            }
+          />
+          <span className="max-w-[45%] shrink-0 truncate text-xs text-app-text-5">
+            {scanProgress.total > 0
+              ? `${scanProgress.done}/${scanProgress.total}`
+              : '读取文件夹列表…'}
+            {scanProgress.current ? ` · ${scanProgress.current}` : ''}
+          </span>
+        </div>
+      )}
 
       <VisionFilterPanel
         open={visionPanelOpen}
@@ -649,7 +695,7 @@ export const FolderGrid: React.FC<Props> = ({
 
       {selectMode && visualSelected.length > 0 && (
         <div className="flex items-center gap-2 pb-3">
-          <span className="text-sm text-gray-500">
+          <span className="text-sm text-app-text-4">
             已选 {mediaSelectedCount} 张
           </span>
           <Button size="small" onClick={mediaToggleAll}>
@@ -674,7 +720,9 @@ export const FolderGrid: React.FC<Props> = ({
 
       {selectMode && visualSelected.length === 0 && (
         <div className="flex items-center gap-2 pb-3">
-          <span className="text-sm text-gray-500">已选 {selectedCount} 个</span>
+          <span className="text-sm text-app-text-4">
+            已选 {selectedCount} 个
+          </span>
           <Button size="small" onClick={toggleAll}>
             {allSelected ? '取消全选' : '全选'}
           </Button>
@@ -803,7 +851,7 @@ export const FolderGrid: React.FC<Props> = ({
                 />
               ))}
               {loading && (
-                <li className="h-[11rem] flex items-center justify-center bg-white rounded-md border-[1px] border-gray-100">
+                <li className="h-[11rem] flex items-center justify-center bg-app-surface rounded-md border-[1px] border-app-border-1">
                   <LoadingOutlined className="text-4xl text-ant-color-primary" />
                 </li>
               )}
@@ -858,7 +906,7 @@ export const FolderGrid: React.FC<Props> = ({
 
       {/* WD14 批量识别进度（后台运行） */}
       {visionProgress && (
-        <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3 rounded-full border border-gray-100 bg-white/95 px-3 py-2 shadow-lg">
+        <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
           <Progress
             type="circle"
             size={34}
@@ -873,7 +921,7 @@ export const FolderGrid: React.FC<Props> = ({
             <div className="font-medium">
               识别中 {visionProgress.index}/{visionProgress.total}
             </div>
-            <div className="max-w-[180px] truncate text-gray-400">
+            <div className="max-w-[180px] truncate text-app-text-5">
               {visionProgress.currentTitle}
             </div>
           </div>
@@ -1012,10 +1060,10 @@ const FolderCard: React.FC<FolderCardProps> = ({
   return (
     <Dropdown trigger={['contextMenu']} menu={menu}>
       <li
-        className={`lib-card-cv relative bg-white rounded-md border-[1px] overflow-hidden group ${
+        className={`lib-card-cv relative bg-app-surface rounded-md border-[1px] overflow-hidden group ${
           selectMode && selected
             ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
-            : 'border-gray-100'
+            : 'border-app-border-1'
         }`}
       >
         <button
@@ -1039,7 +1087,7 @@ const FolderCard: React.FC<FolderCardProps> = ({
             <p className="truncate text-sm" title={folder.name}>
               {folder.name}
             </p>
-            <p className="text-xs text-gray-400 mt-0.5">
+            <p className="text-xs text-app-text-5 mt-0.5">
               {folder.mediaCount} 个媒体
             </p>
           </div>

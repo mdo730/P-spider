@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS: Settings = {
     closeAction: 'minimize',
     rememberCloseChoice: true,
     spectator: false,
+    // 界面主题：默认保持浅色
+    theme: 'light',
   },
   split: {
     direction: 'horizontal',
@@ -79,4 +81,4 @@ export const DEFAULT_SETTINGS: Settings = {
   },
 };
 
-export const CURRENT_SETTINGS_VERSION = 7;
+export const CURRENT_SETTINGS_VERSION = 8;

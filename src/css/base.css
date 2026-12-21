@@ -2,6 +2,93 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---- 主题语义色（浅色 / 深色）----
+   默认（浅色）与原有 Tailwind gray/white 配色保持一致；深色时切换为对应暗色值。
+   由 html[data-theme='dark'] 控制（设置：浅色 / 深色 / 跟随主题）。 */
+:root {
+  color-scheme: light;
+  --app-bg: 249 250 251; /* gray-50 */
+  --app-surface: 255 255 255; /* white */
+  --app-surface-2: 243 244 246; /* gray-100 */
+  --app-surface-3: 229 231 235; /* gray-200 */
+  --app-surface-4: 209 213 219; /* gray-300 */
+  --app-hover: 243 244 246;
+  --app-white-rgb: 255 255 255;
+  --app-text-1: 31 41 55; /* gray-800/900 */
+  --app-text-2: 55 65 81; /* gray-700 */
+  --app-text-3: 75 85 99; /* gray-600 */
+  --app-text-4: 107 114 128; /* gray-500 */
+  --app-text-5: 156 163 175; /* gray-400 */
+  --app-text-6: 209 213 219; /* gray-300 */
+  --app-border-1: 243 244 246; /* gray-100 */
+  --app-border-2: 229 231 235; /* gray-200 */
+  --app-border-3: 209 213 219; /* gray-300 */
+  --tag-chip-fg: #3f3f46; /* 分类/标签胶囊字色（浅色） */
+}
+
+/* 深色配色：GitHub Primer「Dark Dimmed」方案（低对比度、偏蓝灰，长时间看不刺眼）
+   官方色：canvas #22272e / inset #1c2128 / subtle&overlay #2d333b /
+   border-muted #373e47 / border-default #444c56 / fg #adbac7 / muted #768390 */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --app-bg: 28 33 40; /* #1c2128 canvas-inset */
+  --app-surface: 34 39 46; /* #22272e canvas-default */
+  --app-surface-2: 45 51 59; /* #2d333b canvas-subtle */
+  --app-surface-3: 55 62 71; /* #373e47 border-muted */
+  --app-surface-4: 68 76 86; /* #444c56 border-default */
+  --app-hover: 45 51 59; /* #2d333b */
+  --app-white-rgb: 34 39 46;
+  --app-text-1: 205 217 229; /* #cdd9e5 灰阶 0 */
+  --app-text-2: 173 186 199; /* #adbac7 fg-default */
+  --app-text-3: 144 157 171; /* #909dab 灰阶 2 */
+  --app-text-4: 144 157 171; /* #909dab 次级文字 */
+  --app-text-5: 118 131 144; /* #768390 fg-muted（提示文字） */
+  --app-text-6: 99 110 123; /* #636e7b fg-subtle（占位/弱提示） */
+  --app-border-1: 45 51 59; /* #2d333b */
+  --app-border-2: 55 62 71; /* #373e47 border-muted */
+  --app-border-3: 68 76 86; /* #444c56 border-default */
+  --tag-chip-fg: #dbe4ee; /* 分类/标签胶囊字色（深色：浅灰蓝，保证可读） */
+}
+
+/* color-scheme: dark 会让未显式设置背景的 <button> 出现原生深灰底（卡片文字区发灰），统一清掉 */
+button {
+  background-color: transparent;
+}
+
+/* 侧栏当前页高亮块：浅色为白底主色字；深色改为半透明浅色底 + 白字，避免整块亮白刺眼 */
+.sidebar-item-active {
+  background-color: #ffffff;
+  color: var(--ant-color-primary);
+}
+:root[data-theme='dark'] .sidebar-item-active {
+  background-color: rgba(205, 217, 229, 0.16);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(205, 217, 229, 0.14);
+}
+
+/* 深色下把零散的高饱和 Tailwind 蓝/天蓝文字统一柔和到 Primer accent 蓝 */
+:root[data-theme='dark'] .text-blue-500,
+:root[data-theme='dark'] .text-sky-500 {
+  color: #539bf5;
+}
+:root[data-theme='dark'] .hover\:\!text-blue-400:hover {
+  color: #6cb6ff !important;
+}
+:root[data-theme='dark'] .hover\:text-sky-600:hover {
+  color: #6cb6ff;
+}
+
+html,
+body {
+  background-color: rgb(var(--app-bg));
+  color: rgb(var(--app-text-1));
+}
+
+::selection {
+  background-color: var(--ant-color-primary-bg);
+  color: rgb(var(--app-text-1));
+}
+
 /* 本地库打开媒体预览时，右侧有固定的推文信息条（TweetSidebar），
    它会遮挡 antd 预览/弹窗自带的右上角关闭按钮，故隐藏之（改由信息条提供关闭）。 */
 body.library-tweet-bar-open .ant-image-preview-close,

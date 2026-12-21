@@ -105,7 +105,7 @@ export const MockFrame: React.FC<{
     <SpotlightCtx.Provider value={register}>
       <div
         ref={frameRef}
-        className="relative flex h-[300px] w-full overflow-hidden rounded-lg border border-gray-200 bg-gray-50 select-none"
+        className="relative flex h-[300px] w-full overflow-hidden rounded-lg border border-app-border-2 bg-app-surface-2 select-none"
       >
         {/* 左侧栏 */}
         <div
@@ -142,7 +142,7 @@ export const MockFrame: React.FC<{
                     className={`rounded px-2 py-1 text-[11px] ${
                       g === settingsNav
                         ? 'bg-ant-color-primary text-white'
-                        : 'text-gray-500'
+                        : 'text-app-text-4'
                     }`}
                   >
                     {g}
@@ -156,7 +156,7 @@ export const MockFrame: React.FC<{
           )}
           <div
             ref={helpRef}
-            className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-sm text-gray-500"
+            className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full border border-app-border-2 bg-app-surface text-sm text-app-text-4"
           >
             ?
           </div>
@@ -196,8 +196,8 @@ export const MockCard: React.FC<{
   title: string;
   children: React.ReactNode;
 }> = ({ title, children }) => (
-  <div className="rounded-md border border-gray-200 bg-white p-3">
-    <div className="mb-2 text-sm font-bold text-gray-700">{title}</div>
+  <div className="rounded-md border border-app-border-2 bg-app-surface p-3">
+    <div className="mb-2 text-sm font-bold text-app-text-2">{title}</div>
     <div className="space-y-2">{children}</div>
   </div>
 );
@@ -209,9 +209,9 @@ export const MockRow: React.FC<{
   highlight?: boolean;
 }> = ({ label, value, highlight }) => {
   const body = (
-    <div className="flex items-center gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5">
-      <span className="w-16 shrink-0 text-[11px] text-gray-500">{label}</span>
-      <span className="min-w-0 flex-1 truncate rounded bg-white px-2 py-1 text-[11px] text-gray-600">
+    <div className="flex items-center gap-2 rounded border border-app-border-2 bg-app-surface-2 px-2 py-1.5">
+      <span className="w-16 shrink-0 text-[11px] text-app-text-4">{label}</span>
+      <span className="min-w-0 flex-1 truncate rounded bg-app-surface px-2 py-1 text-[11px] text-app-text-3">
         {value ?? ''}
       </span>
     </div>

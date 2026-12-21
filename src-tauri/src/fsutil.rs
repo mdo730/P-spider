@@ -1,20 +1,27 @@
 use serde::Serialize;
+use std::io::{BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// 批量读取路径的修改时间（毫秒时间戳）；路径不存在或读取失败返回 None。
 /// 用途：本地库按日期排序（文件夹取目录自身 mtime，文件取文件 mtime）。
 #[tauri::command]
-pub fn get_path_mtimes(paths: Vec<String>) -> Vec<Option<u64>> {
-    paths
-        .into_iter()
-        .map(|p| {
-            std::fs::metadata(&p)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-        })
-        .collect()
+pub async fn get_path_mtimes(paths: Vec<String>) -> Vec<Option<u64>> {
+    let len = paths.len();
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .map(|p| {
+                std::fs::metadata(&p)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_else(|_| vec![None; len])
 }
 
 #[derive(Serialize)]
@@ -26,68 +33,84 @@ pub struct FolderStats {
 
 /// 递归统计文件夹内的文件总数与总占用字节数（供「属性」展示）。
 #[tauri::command]
-pub fn get_folder_stats(path: String) -> Result<FolderStats, String> {
-    let mut file_count: u64 = 0;
-    let mut total_bytes: u64 = 0;
-    let mut stack = vec![std::path::PathBuf::from(&path)];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_dir() {
-                    stack.push(entry.path());
-                } else {
-                    file_count += 1;
-                    total_bytes += meta.len();
+pub async fn get_folder_stats(path: String) -> Result<FolderStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut file_count: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut stack = vec![PathBuf::from(&path)];
+        while let Some(dir) = stack.pop() {
+            let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_dir() {
+                        stack.push(entry.path());
+                    } else {
+                        file_count += 1;
+                        total_bytes += meta.len();
+                    }
                 }
             }
         }
-    }
-    Ok(FolderStats {
-        file_count,
-        total_bytes,
+        Ok(FolderStats {
+            file_count,
+            total_bytes,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 生成缩略图：源图解码 → 缩放到 size×size 居中裁剪 → 存 jpg（quality 82）。
-/// 在 Rust 线程执行，不占用 WebView 渲染线程与内存，避免批量生成时白屏/OOM。
-/// 先读图片头检查尺寸，超大图直接拒绝（防解压炸弹）。
+/// 在 Rust 阻塞线程池执行（不占用 Tauri 主线程与 WebView 渲染线程），
+/// 多个缩略图可并行解码，避免批量生成时界面卡死/白屏/OOM。
 #[tauri::command]
-pub fn generate_thumbnail(src: String, dst: String, size: u32) -> Result<(), String> {
+pub async fn generate_thumbnail(src: String, dst: String, size: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || generate_thumbnail_sync(&src, &dst, size))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 先读图片头检查尺寸，超大图直接拒绝（防解压炸弹），再解码 → 缩放裁剪 → 编码 jpg。
+fn generate_thumbnail_sync(src: &str, dst: &str, size: u32) -> Result<(), String> {
     use image::ImageEncoder;
 
     let size = size.clamp(16, 4096);
     const MAX_SIDE: u32 = 12000;
     const MAX_PIXELS: u64 = 50_000_000; // ~50MP，超出的图不生成缩略图（回退显示原图）
 
-    // 先读头部尺寸，拒绝超大图（防解压炸弹导致内存尖峰）
-    let dim_reader = image::io::Reader::open(&src)
-        .map_err(|e| e.to_string())?
+    // 只打开一次文件：读头部尺寸后 seek 回开头再解码（避免同一文件 open 两次）
+    let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    let mut buffered = BufReader::new(file);
+    let (w, h) = image::io::Reader::new(&mut buffered)
         .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
         .map_err(|e| e.to_string())?;
-    let (w, h) = dim_reader.into_dimensions().map_err(|e| e.to_string())?;
     if w == 0 || h == 0 {
         return Err("图片尺寸为 0".into());
     }
     if w > MAX_SIDE || h > MAX_SIDE || (w as u64) * (h as u64) > MAX_PIXELS {
         return Err(format!("图片过大，跳过: {w}x{h}"));
     }
+    buffered.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
 
-    // 重新打开并解码
-    let reader = image::io::Reader::open(&src)
-        .map_err(|e| e.to_string())?
+    let mut reader = image::io::Reader::new(buffered)
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
+    let mut limits = image::io::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    reader.limits(limits);
     let img = reader.decode().map_err(|e| e.to_string())?;
 
     // 缩放到覆盖 size×size 后居中裁剪（保持比例、不拉伸）
     let thumb = img.resize_to_fill(size, size, image::imageops::FilterType::Triangle);
     let rgb = thumb.to_rgb8();
 
-    if let Some(parent) = std::path::Path::new(&dst).parent() {
+    if let Some(parent) = Path::new(dst).parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let file = std::fs::File::create(&dst).map_err(|e| e.to_string())?;
+    let file = std::fs::File::create(dst).map_err(|e| e.to_string())?;
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, 82);
     encoder
         .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ColorType::Rgb8)
@@ -151,11 +174,21 @@ fn ffmpeg_candidates() -> Vec<String> {
 /// 用系统 ffmpeg 抽视频首帧为 jpg 缩略图（`size`×`size` 居中裁剪）。
 /// 优先取 0.5s 处（避开纯黑首帧），太短/失败则退回第 0 帧。
 #[tauri::command]
-pub fn video_thumbnail(src: String, dst: String, size: u32) -> Result<(), String> {
+pub async fn video_thumbnail(src: String, dst: String, size: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || video_thumbnail_sync(&src, &dst, size))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn video_thumbnail_sync(src: &str, dst: &str, size: u32) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // 分桶缓存目录首次写入前先建好父目录
+        if let Some(parent) = Path::new(dst).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let vf = format!(
             "scale={s}:{s}:force_original_aspect_ratio=increase,crop={s}:{s}",
             s = size
@@ -175,12 +208,12 @@ pub fn video_thumbnail(src: String, dst: String, size: u32) -> Result<(), String
                     args.push(t.into());
                 }
                 args.push("-i".into());
-                args.push(src.clone());
+                args.push(src.to_string());
                 args.push("-frames:v".into());
                 args.push("1".into());
                 args.push("-vf".into());
                 args.push(vf.clone());
-                args.push(dst.clone());
+                args.push(dst.to_string());
 
                 match std::process::Command::new(&exe)
                     .args(&args)
@@ -188,7 +221,7 @@ pub fn video_thumbnail(src: String, dst: String, size: u32) -> Result<(), String
                     .output()
                 {
                     Ok(o) => {
-                        if o.status.success() && std::path::Path::new(&dst).is_file() {
+                        if o.status.success() && Path::new(dst).is_file() {
                             return Ok(());
                         }
                         last_err = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -210,6 +243,480 @@ pub fn video_thumbnail(src: String, dst: String, size: u32) -> Result<(), String
         let _ = (src, dst, size);
         Err("仅支持 Windows".into())
     }
+}
+
+// ===================== 本地库扫描 / 缩略图缓存批查（Rust 侧下沉） =====================
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootFolderSummary {
+    name: String,
+    path: String,
+    media_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_kind: Option<&'static str>,
+    platform: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mtime: Option<u64>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFileOut {
+    name: String,
+    path: String,
+    kind: &'static str,
+    ext: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mtime: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySubFolderOut {
+    name: String,
+    path: String,
+    media_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mtime: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryDirContentOut {
+    files: Vec<LibraryFileOut>,
+    root_files: Vec<LibraryFileOut>,
+    folders: Vec<LibrarySubFolderOut>,
+}
+
+fn mtime_ms(entry: &std::fs::DirEntry) -> Option<u64> {
+    entry
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+}
+
+fn ext_lower(name: &str) -> String {
+    let base = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name);
+    match base.rfind('.') {
+        Some(i) if i > 0 => base[i + 1..].to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// 仅按扩展名分类（不分配字符串）：image / video / archive
+fn kind_of(name: &str) -> Option<&'static str> {
+    let base = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name);
+    let i = base.rfind('.')?;
+    if i == 0 {
+        return None;
+    }
+    let ext = &base[i + 1..];
+    let eq = |s: &str| ext.eq_ignore_ascii_case(s);
+    if eq("jpg")
+        || eq("jpeg")
+        || eq("png")
+        || eq("webp")
+        || eq("gif")
+        || eq("bmp")
+        || eq("avif")
+        || eq("heic")
+        || eq("jfif")
+    {
+        return Some("image");
+    }
+    if eq("mp4")
+        || eq("mov")
+        || eq("webm")
+        || eq("mkv")
+        || eq("avi")
+        || eq("m4v")
+        || eq("wmv")
+        || eq("flv")
+        || eq("ts")
+        || eq("mpeg")
+        || eq("mpg")
+    {
+        return Some("video");
+    }
+    if eq("zip")
+        || eq("rar")
+        || eq("7z")
+        || eq("tar")
+        || eq("gz")
+        || eq("tgz")
+        || eq("bz2")
+        || eq("tbz")
+        || eq("tbz2")
+        || eq("xz")
+        || eq("txz")
+        || eq("zst")
+        || eq("lz")
+        || eq("lzma")
+        || eq("cab")
+        || eq("arj")
+        || eq("lzh")
+        || eq("ace")
+        || eq("iso")
+    {
+        return Some("archive");
+    }
+    None
+}
+
+/// 递归汇总一个子树里的媒体数 + 封面（第一张图片优先，否则首个视频）
+#[derive(Default)]
+struct MediaAgg {
+    count: u64,
+    cover_image: Option<String>,
+    cover_media: Option<String>,
+    cover_media_kind: Option<&'static str>,
+}
+
+impl MediaAgg {
+    fn consider(&mut self, kind: &'static str, path: &str) {
+        self.count += 1;
+        if kind == "image" && self.cover_image.is_none() {
+            self.cover_image = Some(path.to_string());
+        }
+        if self.cover_media.is_none() {
+            self.cover_media = Some(path.to_string());
+            self.cover_media_kind = Some(kind);
+        }
+    }
+
+    fn cover(&self) -> (Option<String>, Option<&'static str>) {
+        if let Some(p) = &self.cover_image {
+            return (Some(p.clone()), Some("image"));
+        }
+        if let Some(p) = &self.cover_media {
+            return (Some(p.clone()), self.cover_media_kind);
+        }
+        (None, None)
+    }
+}
+
+/// 仅统计媒体（不入库文件列表），供一级/子文件夹汇总
+fn media_tree(dir: &Path, agg: &mut MediaAgg) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        if ft.is_dir() {
+            media_tree(&path, agg);
+        } else if ft.is_file() {
+            if let Some(kind) = kind_of(&name) {
+                if kind != "archive" {
+                    agg.consider(kind, &path.to_string_lossy());
+                }
+            }
+        }
+    }
+}
+
+/// 递归收集库文件（媒体+压缩包），同时累计所属一级子树的媒体统计
+fn collect_tree(dir: &Path, files: &mut Vec<LibraryFileOut>, agg: &mut MediaAgg) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_tree(&path, files, agg);
+        } else if ft.is_file() {
+            if let Some(kind) = kind_of(&name) {
+                let path_str = path.to_string_lossy().to_string();
+                if kind != "archive" {
+                    agg.consider(kind, &path_str);
+                }
+                files.push(LibraryFileOut {
+                    ext: ext_lower(&name),
+                    name,
+                    path: path_str,
+                    kind,
+                    mtime: mtime_ms(&entry),
+                });
+            }
+        }
+    }
+}
+
+/// 一次遍历 saveDirBase 的一级子文件夹，返回轻量摘要（媒体数 / 封面 / mtime / 平台启发式），
+/// 不再把整棵目录树的 FileEntry 跨进程序列化给 JS。
+#[tauri::command]
+pub async fn summarize_library_root(root_path: String) -> Result<Vec<RootFolderSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || summarize_library_root_sync(&root_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn summarize_library_root_sync(root_path: &str) -> Result<Vec<RootFolderSummary>, String> {
+    // 与前端 scan.ts 的 EXCLUDED_ROOT_FOLDERS 保持一致
+    const EXCLUDED_ROOT_FOLDERS: &[&str] = &["fig-memo", "moeyo", "p-spider-wd14"];
+    let root = Path::new(root_path);
+    let rd = std::fs::read_dir(root).map_err(|e| e.to_string())?;
+    let mut out: Vec<RootFolderSummary> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if EXCLUDED_ROOT_FOLDERS
+            .iter()
+            .any(|x| name.eq_ignore_ascii_case(x))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let mut agg = MediaAgg::default();
+        media_tree(&path, &mut agg);
+        let (cover_path, cover_kind) = agg.cover();
+        let has_sub = std::fs::read_dir(&path)
+            .map(|r| {
+                r.flatten()
+                    .any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            })
+            .unwrap_or(false);
+        out.push(RootFolderSummary {
+            name,
+            path: path.to_string_lossy().to_string(),
+            media_count: agg.count,
+            cover_path,
+            cover_kind,
+            platform: if has_sub { "pawchive" } else { "twitter" },
+            mtime: mtime_ms(&entry),
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+/// 汇总单个一级文件夹（供前端渐进式刷新根目录：逐个返回、可显示进度）。
+/// 增量优化：传入 `expected_mtime` 且目录自身修改时间未变时直接返回 None（跳过递归遍历），
+/// 正常使用下（新增/删除文件、新增帖子子文件夹都会更新目录 mtime）绝大多数文件夹无需重扫。
+#[tauri::command]
+pub async fn summarize_library_folder(
+    dir: String,
+    expected_mtime: Option<u64>,
+) -> Result<Option<RootFolderSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        summarize_library_folder_sync(&dir, expected_mtime)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn summarize_library_folder_sync(
+    dir: &str,
+    expected_mtime: Option<u64>,
+) -> Result<Option<RootFolderSummary>, String> {
+    let path = PathBuf::from(dir);
+    if !path.is_dir() {
+        return Err(format!("不是文件夹: {dir}"));
+    }
+    let mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    if let Some(expected) = expected_mtime {
+        if mtime == Some(expected) {
+            return Ok(None);
+        }
+    }
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| dir.to_string());
+    let mut agg = MediaAgg::default();
+    media_tree(&path, &mut agg);
+    let (cover_path, cover_kind) = agg.cover();
+    let has_sub = std::fs::read_dir(&path)
+        .map(|r| {
+            r.flatten()
+                .any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        })
+        .unwrap_or(false);
+    Ok(Some(RootFolderSummary {
+        name,
+        path: dir.to_string(),
+        media_count: agg.count,
+        cover_path,
+        cover_kind,
+        platform: if has_sub { "pawchive" } else { "twitter" },
+        mtime,
+    }))
+}
+
+/// 扫描文件夹：递归库文件（含 mtime）+ 根目录散落文件 + 直接子文件夹汇总（含 mtime）。
+#[tauri::command]
+pub async fn scan_library_dir(dir: String) -> Result<LibraryDirContentOut, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_library_dir_sync(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn scan_library_dir_sync(dir: &str) -> Result<LibraryDirContentOut, String> {
+    let root = Path::new(dir);
+    let rd = std::fs::read_dir(root).map_err(|e| e.to_string())?;
+    let mut files: Vec<LibraryFileOut> = Vec::new();
+    let mut root_files: Vec<LibraryFileOut> = Vec::new();
+    let mut folders: Vec<LibrarySubFolderOut> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        if ft.is_dir() {
+            let mut agg = MediaAgg::default();
+            let mut sub_files: Vec<LibraryFileOut> = Vec::new();
+            collect_tree(&path, &mut sub_files, &mut agg);
+            files.extend(sub_files);
+            let (cover_path, cover_kind) = agg.cover();
+            folders.push(LibrarySubFolderOut {
+                name,
+                path: path.to_string_lossy().to_string(),
+                media_count: agg.count,
+                cover_path,
+                cover_kind,
+                mtime: mtime_ms(&entry),
+            });
+        } else if ft.is_file() {
+            if let Some(kind) = kind_of(&name) {
+                let f = LibraryFileOut {
+                    ext: ext_lower(&name),
+                    name,
+                    path: path.to_string_lossy().to_string(),
+                    kind,
+                    mtime: mtime_ms(&entry),
+                };
+                files.push(f.clone());
+                root_files.push(f);
+            }
+        }
+    }
+    Ok(LibraryDirContentOut {
+        files,
+        root_files,
+        folders,
+    })
+}
+
+/// 校验缓存文件是否像一张完整图片（魔数 + 结束标记 / 长度），
+/// 用于识别历史上被 `cacheThumbFromUrl` 写进去的错误文本/HTML/截断文件，避免前端显示「无图」。
+fn is_valid_cached_image(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 32 {
+        return false;
+    }
+    let len = meta.len();
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 16];
+    let n = match f.read(&mut head) {
+        Ok(n) => n,
+        Err(_) => return false,
+    };
+    if n < 4 {
+        return false;
+    }
+    let h = &head[..n];
+    let mut tail = [0u8; 32];
+    let tail_n = if len > 32 {
+        if f.seek(SeekFrom::End(-32)).is_err() {
+            return false;
+        }
+        f.read(&mut tail).unwrap_or(0)
+    } else {
+        0
+    };
+    let t = &tail[..tail_n];
+
+    if h.len() >= 3 && h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF {
+        // JPEG：必须以 EOI (FF D9) 收尾（允许尾部极少量填充）
+        return t.windows(2).any(|w| w == [0xFF, 0xD9]);
+    }
+    if h.len() >= 8 && h[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        // PNG：以 IEND 块结尾
+        return t.windows(8).any(|w| w == [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]);
+    }
+    if h.len() >= 6 && (&h[..6] == b"GIF87a" || &h[..6] == b"GIF89a") {
+        // GIF：以 trailer 0x3B 结尾
+        return t.last().copied() == Some(0x3B);
+    }
+    if h.len() >= 12 && &h[..4] == b"RIFF" && &h[8..12] == b"WEBP" {
+        // WebP：RIFF 块长度与文件大小一致（允许 1 字节对齐填充）
+        let riff_size = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as u64;
+        return riff_size + 8 <= len && len <= riff_size + 9;
+    }
+    if h.len() >= 6 && &h[..2] == b"BM" {
+        let bmp_size = u32::from_le_bytes([h[2], h[3], h[4], h[5]]) as u64;
+        return bmp_size <= len && bmp_size >= 26;
+    }
+    // AVIF / HEIC：ftyp box + 常见品牌
+    if h.len() >= 12 && &h[4..8] == b"ftyp" {
+        let brand = &h[8..12];
+        return matches!(
+            brand,
+            b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1"
+        );
+    }
+    false
+}
+
+/// 批量检查缩略图缓存是否命中：`entries` 每项是候选相对路径（新分桶路径优先，旧平铺路径兜底），
+/// 返回等长的命中绝对路径 / None。损坏/非图片缓存会被当成未命中并顺带清理，让前端重新生成。
+#[tauri::command]
+pub async fn check_cached_thumbs(
+    dir: String,
+    entries: Vec<Vec<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = PathBuf::from(&dir);
+        entries
+            .into_iter()
+            .map(|candidates| {
+                for rel in candidates {
+                    let p = rel
+                        .split('/')
+                        .fold(base.clone(), |acc, seg| acc.join(seg));
+                    if !p.is_file() {
+                        continue;
+                    }
+                    if is_valid_cached_image(&p) {
+                        return Some(p.to_string_lossy().to_string());
+                    }
+                    // 历史坏缓存（如把限流文本当 jpg 写入）：删掉，继续尝试下一个候选路径
+                    let _ = std::fs::remove_file(&p);
+                }
+                None
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 用系统 ffmpeg 把视频（GIF 的 mp4）转成真实 .gif（“下载即转”用）。

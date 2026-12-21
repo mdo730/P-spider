@@ -150,7 +150,7 @@ export const ArchiverDownloadController: React.FC = () => {
   };
 
   return (
-    <section className="p-4 bg-white rounded-md mt-3 border-[1px]">
+    <section className="p-4 bg-app-surface rounded-md mt-3 border-[1px]">
       <h2 className="font-bold mb-4">批量下载与订阅</h2>
       <Form<DownloadFilter>
         layout="inline"
@@ -246,7 +246,7 @@ export const ArchiverDownloadController: React.FC = () => {
             👀 观察
           </Button>
         )}
-        <span className="text-sm text-gray-400">
+        <span className="text-sm text-app-text-5">
           下载到 保存目录/创作者名/帖子标题
         </span>
       </section>

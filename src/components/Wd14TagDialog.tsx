@@ -99,7 +99,7 @@ export const Wd14TagDialog: React.FC = () => {
       ) : error ? (
         <div className="py-8 text-sm text-red-500">{error}</div>
       ) : tags.length === 0 ? (
-        <div className="py-8 text-sm text-gray-400">未识别到标签</div>
+        <div className="py-8 text-sm text-app-text-5">未识别到标签</div>
       ) : (
         <div className="max-h-[60vh] overflow-y-auto pr-1">
           {groups.map((g) => {
@@ -107,7 +107,7 @@ export const Wd14TagDialog: React.FC = () => {
             return (
               <div
                 key={g.cat}
-                className="mb-3 rounded-lg border border-gray-100 p-2"
+                className="mb-3 rounded-lg border border-app-border-1 p-2"
               >
                 <div
                   className="mb-1.5 flex cursor-pointer select-none items-center gap-2"
@@ -119,7 +119,9 @@ export const Wd14TagDialog: React.FC = () => {
                   >
                     {g.cat}
                   </span>
-                  <span className="text-xs text-gray-400">{g.tags.length}</span>
+                  <span className="text-xs text-app-text-5">
+                    {g.tags.length}
+                  </span>
                   <Checkbox
                     className="ml-auto"
                     checked={allOn}
@@ -159,8 +161,8 @@ export const Wd14TagDialog: React.FC = () => {
           })}
         </div>
       )}
-      <div className="mt-3 flex items-center gap-3 border-t-[1px] border-gray-100 pt-3">
-        <span className="text-xs text-gray-400">已选 {selected.size} 个</span>
+      <div className="mt-3 flex items-center gap-3 border-t-[1px] border-app-border-1 pt-3">
+        <span className="text-xs text-app-text-5">已选 {selected.size} 个</span>
         <Button
           className="ml-auto"
           onClick={toggleAll}

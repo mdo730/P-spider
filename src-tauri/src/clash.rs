@@ -4,6 +4,7 @@
 // - 订阅由 Rust 拉取（写 ./sub.yaml），顺带读取 subscription-userinfo 头以显示剩余流量。
 // - 节点选择走 mihomo 的 external-controller RESTful API（127.0.0.1）。
 use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -98,6 +99,8 @@ pub struct ClashStatus {
   mixed_port: u16,
   controller: String,
   subscription: Option<SubscriptionInfo>,
+  /// 本次启动时过滤掉的「本机不可达 IPv6」节点数
+  filtered_v6: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -383,6 +386,149 @@ pub async fn clash_core_install(
   Ok(())
 }
 
+/// 显式查询主机是否有 A 记录。
+/// Windows 的 getaddrinfo 在「本机没有 IPv6 且域名只有 AAAA 记录」时会直接
+/// 返回 11001（不知道这样的主机），所以不能用 `ToSocketAddrs` 来判断，
+/// 必须用 `GetAddrInfoW(AF_INET)` 显式查询。
+#[cfg(windows)]
+fn domain_has_ipv4(host: &str) -> Option<bool> {
+  use std::sync::OnceLock;
+  use windows_sys::Win32::Networking::WinSock::{
+    FreeAddrInfoW, GetAddrInfoW, ADDRINFOW, AF_INET, SOCK_STREAM, WSAStartup, WSADATA,
+  };
+
+  static WSA: OnceLock<()> = OnceLock::new();
+  WSA.get_or_init(|| unsafe {
+    let mut data: WSADATA = std::mem::zeroed();
+    let _ = WSAStartup(0x0202, &mut data);
+  });
+
+  let host_wide: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
+  let mut hints: ADDRINFOW = unsafe { std::mem::zeroed() };
+  hints.ai_family = AF_INET as i32;
+  hints.ai_socktype = SOCK_STREAM as i32;
+  let mut result: *mut ADDRINFOW = std::ptr::null_mut();
+  let rc = unsafe { GetAddrInfoW(host_wide.as_ptr(), std::ptr::null(), &hints, &mut result) };
+  if !result.is_null() {
+    unsafe { FreeAddrInfoW(result) };
+  }
+  match rc {
+    0 => Some(true),
+    // 11001 WSAHOST_NOT_FOUND / 11004 WSANO_DATA：没有 A 记录
+    11001 | 11004 => Some(false),
+    // 临时解析失败等：无法判断，保守保留
+    _ => None,
+  }
+}
+
+#[cfg(not(windows))]
+fn domain_has_ipv4(_host: &str) -> Option<bool> {
+  None
+}
+
+/// 节点服务器是否「只能走 IPv6」：IPv6 字面量，或域名没有 A 记录（只有 AAAA）。
+fn is_v6_only_server(server: &str, _port: u16, cache: &mut HashMap<String, bool>) -> bool {
+  if let Some(hit) = cache.get(server) {
+    return *hit;
+  }
+  let s = server
+    .trim()
+    .trim_matches('"')
+    .trim_matches('\'')
+    .trim_start_matches('[')
+    .trim_end_matches(']');
+  let v6_only = if s.parse::<Ipv6Addr>().is_ok() {
+    true
+  } else if s.parse::<Ipv4Addr>().is_ok() {
+    false
+  } else {
+    // 域名：只有明确「没有 A 记录」才算 IPv6-only，查询失败保守保留
+    domain_has_ipv4(s) == Some(false)
+  };
+  cache.insert(server.to_string(), v6_only);
+  v6_only
+}
+
+/// 本机能否直接访问 IPv6。节点是直连的（不经过另一层代理），
+/// 所以用两个 well-known v6 地址做一次短超时 TCP 探测。
+fn ipv6_reachable() -> bool {
+  const TARGETS: [&str; 2] = [
+    "[2606:4700:4700::1111]:443",
+    "[2001:4860:4860::8888]:443",
+  ];
+  TARGETS.iter().any(|t| match t.parse::<SocketAddr>() {
+    Ok(addr) => TcpStream::connect_timeout(&addr, Duration::from_millis(700)).is_ok(),
+    Err(_) => false,
+  })
+}
+
+fn node_server_port(node: &serde_yaml::Value) -> Option<(String, u16)> {
+  let map = node.as_mapping()?;
+  let server = map
+    .get(serde_yaml::Value::String("server".into()))?
+    .as_str()?
+    .to_string();
+  let port = map
+    .get(serde_yaml::Value::String("port".into()))
+    .and_then(|v| {
+      v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    })
+    .unwrap_or(443) as u16;
+  Some((server, port))
+}
+
+/// 过滤掉本机根本连不到的 IPv6-only 节点。
+///
+/// 很多订阅同时塞了 IPv4 和 IPv6 节点；公司网络或部分家宽没有 IPv6 时，
+/// 这些节点在列表里永远是「超时」，还会被 AUTO 组反复选中重试。
+/// 只有当订阅里确实存在 IPv6-only 节点、且本机探测不到 IPv6 时才过滤；
+/// 有 IPv6 的机器保持原样。返回 (处理后的内容, 过滤数量)。
+fn filter_unreachable_v6(body: &str) -> (String, usize) {
+  let Ok(mut doc) = serde_yaml::from_str::<serde_yaml::Value>(body) else {
+    return (body.to_string(), 0);
+  };
+  let Some(seq) = doc.get_mut("proxies").and_then(|v| v.as_sequence_mut()) else {
+    return (body.to_string(), 0);
+  };
+  if seq.is_empty() {
+    return (body.to_string(), 0);
+  }
+
+  let mut cache: HashMap<String, bool> = HashMap::new();
+  let mut flags: Vec<bool> = Vec::with_capacity(seq.len());
+  let mut v6_only = 0usize;
+  for node in seq.iter() {
+    let flag = node_server_port(node)
+      .map(|(server, port)| is_v6_only_server(&server, port, &mut cache))
+      .unwrap_or(false);
+    if flag {
+      v6_only += 1;
+    }
+    flags.push(flag);
+  }
+  if v6_only == 0 || ipv6_reachable() {
+    return (body.to_string(), 0);
+  }
+
+  let before = seq.len();
+  let mut i = 0usize;
+  seq.retain(|_| {
+    let keep = !flags[i];
+    i += 1;
+    keep
+  });
+  // 全被过滤说明判断异常，保留原样，避免把订阅变成空列表
+  if seq.is_empty() {
+    return (body.to_string(), 0);
+  }
+  let removed = before - seq.len();
+  match serde_yaml::to_string(&doc) {
+    Ok(text) => (text, removed),
+    Err(_) => (body.to_string(), 0),
+  }
+}
+
 /// 启动内置代理：拉订阅 → 写 config → 起 mihomo → 返回状态 + 流量
 #[tauri::command]
 pub async fn clash_start(
@@ -403,6 +549,8 @@ pub async fn clash_start(
 
   // 拉订阅（获取内容 + 流量信息）
   let (body, info) = fetch_subscription(&sub, proxy_url.as_deref()).await?;
+  // 本机没有 IPv6 时，剔除订阅里只能用 IPv6 连的节点（否则列表里永远是「超时」）
+  let (body, filtered_v6) = filter_unreachable_v6(&body);
 
   let dir = clash_dir();
   std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -432,11 +580,26 @@ pub async fn clash_start(
   if let Ok(mut g) = CHILD.lock() {
     *g = Some(child);
   }
+  // 等待 mixed-port 真正开始监听（最多 8 秒）：进程刚 spawn 时端口还没起来，
+  // 前端启动后立刻发出的登录/订阅请求会直接报连接被中止/超时。
+  if let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+      if TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok() {
+        break;
+      }
+      if std::time::Instant::now() >= deadline {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+  }
   Ok(ClashStatus {
     running: true,
     mixed_port: port,
     controller: format!("127.0.0.1:{CONTROLLER_PORT}"),
     subscription: info,
+    filtered_v6,
   })
 }
 
@@ -454,6 +617,7 @@ pub fn clash_status() -> Result<ClashStatus, String> {
     mixed_port: DEFAULT_MIXED_PORT,
     controller: format!("127.0.0.1:{CONTROLLER_PORT}"),
     subscription: None,
+    filtered_v6: 0,
   })
 }
 
@@ -653,3 +817,74 @@ pub fn kill_orphans() {
     let _ = CloseHandle(snap);
   }
 }
+
+/// 清理上次异常退出（崩溃/强杀）遗留的 aria2c 子进程。
+///
+/// aria2 是前端通过 sidecar 启动的，但没有「父进程退出就自杀」的约束。
+/// 崩溃后会残留一个 aria2 继续占着 RPC 端口，下次启动的 aria2 绑定失败，
+/// 任务 GID 也会全部对不上（表现为无限 `GID not found` 轮询）。
+/// 只杀与应用同目录的 aria2c.exe，避免误伤用户自己的 aria2。
+#[cfg(windows)]
+pub fn kill_aria2_orphans() {
+  use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+  use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
+  };
+  use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+  };
+
+  let Ok(exe) = std::env::current_exe() else {
+    return;
+  };
+  let Some(dir) = exe.parent() else {
+    return;
+  };
+  let target = dir.join("aria2c.exe").to_string_lossy().to_lowercase();
+
+  unsafe {
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap == INVALID_HANDLE_VALUE {
+      return;
+    }
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if Process32FirstW(snap, &mut entry) != 0 {
+      loop {
+        let name: String = entry
+          .szExeFile
+          .iter()
+          .take_while(|&&c| c != 0)
+          .map(|&c| c as u8 as char)
+          .collect();
+        if name.eq_ignore_ascii_case("aria2c.exe") {
+          let proc = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            0,
+            entry.th32ProcessID,
+          );
+          if proc != 0 {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len) != 0 {
+              let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+              if path == target {
+                let _ = TerminateProcess(proc, 0);
+              }
+            }
+            let _ = CloseHandle(proc);
+          }
+        }
+        if Process32NextW(snap, &mut entry) == 0 {
+          break;
+        }
+      }
+    }
+    let _ = CloseHandle(snap);
+  }
+}
+
+#[cfg(not(windows))]
+pub fn kill_aria2_orphans() {}

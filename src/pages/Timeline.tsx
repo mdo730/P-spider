@@ -795,7 +795,7 @@ export const TimelinePage: React.FC = () => {
           />
         ) : (
           <>
-            <p className="text-sm text-gray-400">
+            <p className="text-sm text-app-text-5">
               近 {rangeDays} 天共 {displayedGroups.length} 条
               {filterTags.size > 0 && `（筛自 ${groups.length} 条）`}
             </p>
@@ -816,7 +816,7 @@ export const TimelinePage: React.FC = () => {
               </div>
             )}
             {visibleCount >= displayedGroups.length && (
-              <p className="text-center text-gray-400 text-sm py-4">
+              <p className="text-center text-app-text-5 text-sm py-4">
                 已加载全部 {displayedGroups.length} 条
               </p>
             )}
@@ -827,7 +827,7 @@ export const TimelinePage: React.FC = () => {
       {/* 右下角圆形按钮：日期定位 / 刷新 / 标签筛选 / 回到顶部 */}
       <div className="fixed right-6 bottom-6 z-50 flex flex-col items-end gap-3">
         {checkProgress?.running && (
-          <div className="flex items-center gap-2 rounded-full border border-gray-100 bg-white/95 px-3 py-2 shadow-lg">
+          <div className="flex items-center gap-2 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
             <Progress
               type="circle"
               size={30}
@@ -842,7 +842,7 @@ export const TimelinePage: React.FC = () => {
               <div className="font-medium">
                 更新订阅 {checkProgress.done}/{checkProgress.total}
               </div>
-              <div className="max-w-[170px] truncate text-gray-400">
+              <div className="max-w-[170px] truncate text-app-text-5">
                 {checkProgress.current}
                 {checkProgress.newCount > 0
                   ? ` · 新增 ${checkProgress.newCount}`
@@ -861,7 +861,7 @@ export const TimelinePage: React.FC = () => {
           title="刷新"
           onClick={refresh}
           disabled={refreshing}
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-600 shadow-lg ring-1 ring-black/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95 disabled:opacity-60"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95 disabled:opacity-60"
         >
           <ReloadOutlined spin={refreshing} className="text-lg" />
         </button>
@@ -869,10 +869,10 @@ export const TimelinePage: React.FC = () => {
           type="button"
           title="标签筛选"
           onClick={() => setFilterOpen((v) => !v)}
-          className={`relative flex h-11 w-11 items-center justify-center rounded-full bg-white shadow-lg ring-1 ring-black/5 transition-all duration-200 hover:scale-110 active:scale-95 ${
+          className={`relative flex h-11 w-11 items-center justify-center rounded-full bg-app-surface shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 active:scale-95 ${
             filterTags.size > 0 || filterOpen
               ? 'text-ant-color-primary'
-              : 'text-gray-600 hover:text-ant-color-primary'
+              : 'text-app-text-3 hover:text-ant-color-primary'
           }`}
         >
           <TagOutlined className="text-lg" />
@@ -886,7 +886,7 @@ export const TimelinePage: React.FC = () => {
           type="button"
           title="回到顶部"
           onClick={scrollToTop}
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-600 shadow-lg ring-1 ring-black/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95"
         >
           <ArrowUpOutlined className="text-lg" />
         </button>
@@ -894,10 +894,12 @@ export const TimelinePage: React.FC = () => {
 
       {/* 标签筛选浮窗（约 1/4 屏）：胶囊多选并集；默认 [全部] */}
       {filterOpen && (
-        <div className="fixed bottom-24 right-6 z-40 flex w-[min(360px,82vw)] max-h-[45vh] flex-col overflow-hidden rounded-xl bg-white shadow-2xl ring-1 ring-black/5">
-          <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
+        <div className="fixed bottom-24 right-6 z-40 flex w-[min(360px,82vw)] max-h-[45vh] flex-col overflow-hidden rounded-xl bg-app-surface shadow-2xl ring-1 ring-app-text-1/5">
+          <div className="flex items-center justify-between border-b border-app-border-1 px-3 py-2">
             <span className="text-sm font-medium">标签筛选</span>
-            <span className="text-xs text-gray-400">多选并集 · 未命中隐藏</span>
+            <span className="text-xs text-app-text-5">
+              多选并集 · 未命中隐藏
+            </span>
           </div>
           <div className="flex flex-wrap gap-2 overflow-y-auto p-3">
             <button
@@ -906,7 +908,7 @@ export const TimelinePage: React.FC = () => {
               className={`rounded-full border px-3 py-1 text-xs transition-colors ${
                 filterTags.size === 0
                   ? 'border-transparent bg-ant-color-primary text-white'
-                  : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
+                  : 'border-app-border-2 bg-app-surface text-app-text-3 hover:border-app-border-3'
               }`}
             >
               全部
@@ -1031,7 +1033,7 @@ const TimelineDateScrubber: React.FC<{
             setOpen(true);
           }
         }}
-        className="flex items-center justify-center self-end overflow-hidden rounded-full bg-white text-gray-600 shadow-lg ring-1 ring-black/5 transition-[height,width] duration-200 ease-out will-change-[height,width] hover:text-ant-color-primary"
+        className="flex items-center justify-center self-end overflow-hidden rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-[height,width] duration-200 ease-out will-change-[height,width] hover:text-ant-color-primary"
         style={{ width: open ? 58 : 44, height: open ? OPEN_HEIGHT : 44 }}
       >
         {open ? (
@@ -1067,7 +1069,7 @@ const TimelineDateScrubber: React.FC<{
           >
             {/* 竖线 */}
             <div
-              className="absolute left-[18px] w-px bg-gray-200"
+              className="absolute left-[18px] w-px bg-app-surface-3"
               style={{ top: FRAC_INSET, bottom: FRAC_INSET }}
             />
             {/* 刻度：左侧竖线上小横线，右侧标数字 */}
@@ -1079,8 +1081,8 @@ const TimelineDateScrubber: React.FC<{
                   className="absolute left-[18px] -translate-y-1/2"
                   style={{ top: posOf(f) }}
                 >
-                  <div className="h-px w-2.5 bg-gray-300" />
-                  <div className="absolute left-4 top-1/2 -translate-y-1/2 text-[10px] leading-none text-gray-400">
+                  <div className="h-px w-2.5 bg-app-surface-4" />
+                  <div className="absolute left-4 top-1/2 -translate-y-1/2 text-[10px] leading-none text-app-text-5">
                     {d}
                   </div>
                 </div>
@@ -1316,7 +1318,7 @@ const TimelineItem: React.FC<{
   return (
     <li
       id={`tl-${group.kind || 'download'}-${group.postId}`}
-      className="bg-white rounded-md border-[1px] p-4"
+      className="bg-app-surface rounded-md border-[1px] p-4"
     >
       <div className="flex items-start justify-between mb-2">
         <div className="flex items-start gap-2 min-w-0">
@@ -1334,10 +1336,10 @@ const TimelineItem: React.FC<{
                 >
                   {group.displayName || group.username}
                 </button>
-                <span className="text-gray-400 text-sm ml-2">
+                <span className="text-app-text-5 text-sm ml-2">
                   @{group.username}
                 </span>
-                <span className="text-gray-400 text-sm ml-2">
+                <span className="text-app-text-5 text-sm ml-2">
                   转推自 @{group.retweetedBy}
                   {group.retweetedByCount && group.retweetedByCount > 1
                     ? ` 等 ${group.retweetedByCount} 人`
@@ -1365,7 +1367,7 @@ const TimelineItem: React.FC<{
               <span className="font-medium">未知用户</span>
             )}
             {!isNote && !isRetweet && authorUsername && (
-              <span className="text-gray-400 text-sm ml-2">
+              <span className="text-app-text-5 text-sm ml-2">
                 @{authorUsername}
               </span>
             )}
@@ -1396,7 +1398,7 @@ const TimelineItem: React.FC<{
                   </span>
                 ))}
                 {group.libraryTags.length > 3 && (
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     +{group.libraryTags.length - 3}
                   </span>
                 )}
@@ -1404,13 +1406,13 @@ const TimelineItem: React.FC<{
             )}
           </div>
         </div>
-        <span className="text-sm text-gray-400 shrink-0">
+        <span className="text-sm text-app-text-5 shrink-0">
           {dayjs(group.tweetTime).format('MM-DD HH:mm')}
         </span>
       </div>
 
       {text && (
-        <p className="text-sm text-gray-700 whitespace-pre-wrap mb-3 break-words">
+        <p className="text-sm text-app-text-2 whitespace-pre-wrap mb-3 break-words">
           {shownText}
         </p>
       )}
@@ -1485,7 +1487,7 @@ const TimelineItem: React.FC<{
                 }}
               >
                 <div
-                  className="relative w-40 h-40 rounded-md overflow-hidden border-[1px] border-gray-100 bg-black group cursor-pointer"
+                  className="relative w-40 h-40 rounded-md overflow-hidden border-[1px] border-app-border-1 bg-black group cursor-pointer"
                   title={localIsGif ? '查看 GIF' : '播放 GIF'}
                   onClick={async () => {
                     if (localIsGif) return; // 本地 .gif 交给 antd 图片预览
@@ -1636,7 +1638,7 @@ const TimelineItem: React.FC<{
             return (
               <Dropdown key={key} trigger={['contextMenu']} menu={videoMenu}>
                 <div
-                  className="relative w-40 h-40 rounded-md overflow-hidden border-[1px] border-gray-100 bg-black group cursor-pointer"
+                  className="relative w-40 h-40 rounded-md overflow-hidden border-[1px] border-app-border-1 bg-black group cursor-pointer"
                   title={localPath || record.videoUrl ? '播放视频' : '打开原推'}
                   onClick={async () => {
                     setVideoError(false);
@@ -1679,7 +1681,7 @@ const TimelineItem: React.FC<{
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="w-full h-full bg-gray-100" />
+                    <div className="w-full h-full bg-app-surface-2" />
                   )}
                   <PlayCircleFilled className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-4xl text-white/90 group-hover:scale-110 transition-transform" />
                   <span className="absolute right-1 bottom-1 text-xs text-white bg-black/60 rounded px-1">
@@ -1767,7 +1769,7 @@ const TimelineItem: React.FC<{
         records.length > maxImages ||
         articlePage ||
         isRetweet) && (
-        <div className="mt-2 flex items-center gap-3 text-xs text-gray-400">
+        <div className="mt-2 flex items-center gap-3 text-xs text-app-text-5">
           {textClipped && <span>正文已折叠</span>}
           {records.length > maxImages && (
             <span>还有 {records.length - maxImages} 张图</span>
@@ -1862,13 +1864,13 @@ const TimelineItem: React.FC<{
         onCancel={() => setVideo(null)}
       >
         {video && !video.local && remoteVideo.loading && (
-          <div className="flex flex-col items-center justify-center gap-3 py-24 text-gray-300">
+          <div className="flex flex-col items-center justify-center gap-3 py-24 text-app-text-6">
             <Spin size="large" />
             <span className="text-sm">正在经代理加载视频…</span>
           </div>
         )}
         {video && (remoteVideo.failed || videoError) && !video.local && (
-          <div className="flex flex-col items-center justify-center gap-3 py-24 text-gray-300">
+          <div className="flex flex-col items-center justify-center gap-3 py-24 text-app-text-6">
             <span className="text-sm">视频加载失败（代理或网络问题）</span>
             {video.postUrl && (
               <Button size="small" onClick={() => openUrl(video.postUrl!)}>

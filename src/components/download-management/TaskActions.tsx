@@ -24,7 +24,7 @@ export const TaskActions: React.FC<TaskActionsProps> = React.memo(
               aria-label={action.name}
               title={action.name}
               className={clsx(
-                'bg-transparent transition-colors space-x-1 hover:text-gray-500',
+                'bg-transparent transition-colors space-x-1 hover:text-app-text-4',
                 action.primary && 'text-blue-500 hover:!text-blue-400',
                 action.danger && 'text-red-500 hover:!text-red-400',
               )}

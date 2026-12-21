@@ -52,12 +52,12 @@ import {
   FileSortKey,
   FolderSortKey,
   LibrarySubFolder,
-  fetchMtimes,
   scanDirectory,
   sortFiles,
   sortFolders,
 } from '../../utils/library';
 import { showInFolder } from '../../utils/shell';
+import { prefetchCachedThumbs } from '../../utils/thumbnail';
 import { useSelection } from '../../hooks/useSelection';
 import { FileGrid } from './FileGrid';
 import { FolderCover } from './FolderCover';
@@ -206,39 +206,31 @@ export const FolderDetail: React.FC<Props> = ({
     const seq = ++loadSeq.current;
     setLoading(true);
     try {
+      // Rust 扫描一次带回文件列表与 mtime，不再串联等 getHistoryByPaths / fetchMtimes
       const data = await scanDirectory(dir);
       // 已切到别的目录（快速连点/返回）时丢弃过期结果
       if (seq !== loadSeq.current) return data;
+      // 先渲染内容，首屏缩略图立即开始挂载
+      setContent(data);
+      // 无子文件夹时只能是平铺；有子文件夹时保留用户当前选择
+      if (data.folders.length === 0) {
+        setViewMode('flat');
+      }
       const paths = [
         ...data.folders.map((f) => f.path),
         ...data.files.map((f) => f.path),
         ...data.rootFiles.map((f) => f.path),
       ];
-      const hm = await getHistoryByPaths(paths).catch(
-        () => new Map<string, DownloadHistoryRecord>(),
-      );
-      if (seq !== loadSeq.current) return data;
-      setHistoryMap(hm);
-      const mtimes = await fetchMtimes(paths);
-      if (seq !== loadSeq.current) return data;
-      const folders = data.folders.map((folder, index) => ({
-        ...folder,
-        mtime: mtimes[index] ?? undefined,
-      }));
-      const files = data.files.map((file, index) => ({
-        ...file,
-        mtime: mtimes[data.folders.length + index] ?? undefined,
-      }));
-      const rootFiles = data.rootFiles.map((file, index) => ({
-        ...file,
-        mtime:
-          mtimes[data.folders.length + data.files.length + index] ?? undefined,
-      }));
-      setContent({ folders, files, rootFiles });
-      // 无子文件夹时只能是平铺；有子文件夹时保留用户当前选择
-      if (data.folders.length === 0) {
-        setViewMode('flat');
-      }
+      // 下载历史异步补齐，不阻塞首屏（doc-order 排序会在 historyMap 到位后自动重排）
+      getHistoryByPaths(paths)
+        .then((hm) => {
+          if (seq === loadSeq.current) setHistoryMap(hm);
+        })
+        .catch(() => {
+          if (seq === loadSeq.current) {
+            setHistoryMap(new Map<string, DownloadHistoryRecord>());
+          }
+        });
       return data;
     } catch (err: unknown) {
       if (seq !== loadSeq.current) return;
@@ -253,6 +245,7 @@ export const FolderDetail: React.FC<Props> = ({
   // 切换目录时重置视图 + 清空旧内容（避免慢加载期间残留上一个目录的数据）
   useEffect(() => {
     setContent(null);
+    setHistoryMap(new Map());
     setViewMode('folder');
     setSelectMode(false);
     setVisualSelected([]);
@@ -472,6 +465,20 @@ export const FolderDetail: React.FC<Props> = ({
 
   const filePaths = useMemo(() => pagedFiles.map((f) => f.path), [pagedFiles]);
 
+  // 当前视图缩略图缓存批量预查（一次 IPC 替代逐张 exists）
+  useEffect(() => {
+    const paths: string[] = [];
+    if (inFolderView) {
+      for (const folder of sortedFolders) {
+        if (folder.coverPath) paths.push(folder.coverPath);
+      }
+      for (const file of visibleRootFiles) paths.push(file.path);
+    } else {
+      for (const file of pagedFiles) paths.push(file.path);
+    }
+    if (paths.length > 0) void prefetchCachedThumbs(paths);
+  }, [inFolderView, sortedFolders, visibleRootFiles, pagedFiles]);
+
   // 当前视图下可选的项：文件夹视图 = 子文件夹 + 根目录散落文件；平铺视图 = 当前页文件
   const selectableKeys = useMemo(
     () =>
@@ -608,7 +615,7 @@ export const FolderDetail: React.FC<Props> = ({
         />
       )}
       <div className="flex items-center flex-wrap gap-3 pb-2">
-        <span className="text-sm text-gray-500 shrink-0 whitespace-nowrap">
+        <span className="text-sm text-app-text-4 shrink-0 whitespace-nowrap">
           {content ? `${content.files.length} 个媒体` : '加载中…'}
           {hasFolders && content
             ? ` · ${content.folders.length} 个子文件夹`
@@ -652,7 +659,7 @@ export const FolderDetail: React.FC<Props> = ({
         >
           清除标签
         </Button>
-        <span className="text-sm text-gray-400 shrink-0 whitespace-nowrap">
+        <span className="text-sm text-app-text-5 shrink-0 whitespace-nowrap">
           排序
         </span>
         {inFolderView ? (
@@ -709,7 +716,9 @@ export const FolderDetail: React.FC<Props> = ({
 
       {selectMode && (
         <div className="flex items-center gap-2 pb-3">
-          <span className="text-sm text-gray-500">已选 {selectedCount} 个</span>
+          <span className="text-sm text-app-text-4">
+            已选 {selectedCount} 个
+          </span>
           <Button size="small" onClick={toggleAll}>
             {allSelected ? '取消全选' : '全选'}
           </Button>
@@ -782,14 +791,14 @@ export const FolderDetail: React.FC<Props> = ({
                     menu={{ items: menuItems, onClick: onMenuClick }}
                   >
                     <li
-                      className={`lib-card-cv relative bg-white rounded-md border-[1px] overflow-hidden group ${
+                      className={`lib-card-cv relative bg-app-surface rounded-md border-[1px] overflow-hidden group ${
                         selectMode && selected.has(folder.path)
                           ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
-                          : 'border-gray-100'
+                          : 'border-app-border-1'
                       }`}
                     >
                       {selectMode && (
-                        <div className="absolute top-2 left-2 z-10 rounded bg-white/90 p-0.5">
+                        <div className="absolute top-2 left-2 z-10 rounded bg-app-white/90 p-0.5">
                           <Checkbox
                             checked={selected.has(folder.path)}
                             onChange={() => toggle(folder.path)}
@@ -817,7 +826,7 @@ export const FolderDetail: React.FC<Props> = ({
                           <p className="truncate text-sm" title={folder.name}>
                             {folder.name}
                           </p>
-                          <p className="text-xs text-gray-400 mt-0.5">
+                          <p className="text-xs text-app-text-5 mt-0.5">
                             {folder.mediaCount} 个媒体
                           </p>
                         </div>
@@ -829,7 +838,7 @@ export const FolderDetail: React.FC<Props> = ({
             </ul>
             {visibleRootFiles.length > 0 && (
               <div className="mt-5">
-                <div className="mb-2 text-xs text-gray-400">
+                <div className="mb-2 text-xs text-app-text-5">
                   根目录媒体（{visibleRootFiles.length}）
                 </div>
                 <FileGrid
@@ -901,7 +910,7 @@ export const FolderDetail: React.FC<Props> = ({
 
       {/* WD14 视觉识别进度（后台运行，切页不中断） */}
       {visionProgress && (
-        <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3 rounded-full border border-gray-100 bg-white/95 px-3 py-2 shadow-lg">
+        <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
           <Progress
             type="circle"
             size={34}
@@ -916,7 +925,7 @@ export const FolderDetail: React.FC<Props> = ({
             <div className="font-medium">
               识别中 {visionProgress.index}/{visionProgress.total}
             </div>
-            <div className="max-w-[180px] truncate text-gray-400">
+            <div className="max-w-[180px] truncate text-app-text-5">
               {visionProgress.currentTitle}
             </div>
           </div>

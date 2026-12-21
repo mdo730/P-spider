@@ -149,7 +149,7 @@ export const TweetSidebar: React.FC<Props> = ({
             aria-label="收起"
             onClick={onToggleCollapse}
             title="收起"
-            className="bg-transparent border-0 p-0 cursor-pointer text-gray-400 hover:text-white"
+            className="bg-transparent border-0 p-0 cursor-pointer text-app-text-5 hover:text-white"
           >
             <RightOutlined />
           </button>
@@ -157,7 +157,7 @@ export const TweetSidebar: React.FC<Props> = ({
             aria-label="关闭"
             onClick={onClose}
             title="关闭"
-            className="bg-transparent border-0 p-0 cursor-pointer text-gray-400 hover:text-white"
+            className="bg-transparent border-0 p-0 cursor-pointer text-app-text-5 hover:text-white"
           >
             <CloseOutlined />
           </button>
@@ -201,7 +201,7 @@ export const TweetSidebar: React.FC<Props> = ({
                 {displayName}
               </div>
               {platformLabel && info && (
-                <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 text-[10px] text-gray-300">
+                <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 text-[10px] text-app-text-6">
                   {platformLabel}
                 </span>
               )}
@@ -209,14 +209,14 @@ export const TweetSidebar: React.FC<Props> = ({
             {handle &&
               (profileUrl ? (
                 <button
-                  className="block max-w-full bg-transparent border-0 p-0 text-left text-sm text-gray-400 hover:text-white hover:underline truncate cursor-pointer"
+                  className="block max-w-full bg-transparent border-0 p-0 text-left text-sm text-app-text-5 hover:text-white hover:underline truncate cursor-pointer"
                   onClick={() => openUrl(profileUrl)}
                   title="打开作者主页"
                 >
                   {handle}
                 </button>
               ) : (
-                <div className="text-sm text-gray-400 truncate">{handle}</div>
+                <div className="text-sm text-app-text-5 truncate">{handle}</div>
               ))}
           </div>
         </div>
@@ -230,20 +230,20 @@ export const TweetSidebar: React.FC<Props> = ({
         {info?.time &&
           (info.url ? (
             <button
-              className="mt-4 bg-transparent border-0 p-0 cursor-pointer text-sm text-gray-400 hover:text-white hover:underline"
+              className="mt-4 bg-transparent border-0 p-0 cursor-pointer text-sm text-app-text-5 hover:text-white hover:underline"
               onClick={() => openUrl(info.url!)}
               title="打开原推文"
             >
               {dayjs(info.time).format('YYYY-MM-DD HH:mm')}
             </button>
           ) : (
-            <div className="mt-4 text-sm text-gray-400">
+            <div className="mt-4 text-sm text-app-text-5">
               {dayjs(info.time).format('YYYY-MM-DD HH:mm')}
             </div>
           ))}
 
         {!info && (
-          <div className="mt-4 text-sm text-gray-500">未找到关联推文信息</div>
+          <div className="mt-4 text-sm text-app-text-4">未找到关联推文信息</div>
         )}
       </div>
 
@@ -260,7 +260,7 @@ export const TweetSidebar: React.FC<Props> = ({
       )}
 
       {fileName && (
-        <div className="px-5 pb-5 text-xs text-gray-500 break-all">
+        <div className="px-5 pb-5 text-xs text-app-text-4 break-all">
           {fileName}
         </div>
       )}

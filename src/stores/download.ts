@@ -941,6 +941,29 @@ async function scheduleAutoSyncTasks() {
 
   const now = Date.now();
   const resultMap = await aria2.tellStatus(ids);
+
+  // aria2 里已不存在的 GID（应用崩溃 / 内核重启后）：停止轮询并标记失效。
+  // 否则会以 500ms 一次的频率永远查「GID not found」，日志和 CPU 都白烧。
+  const missing = ids.filter((id) => !resultMap[id]);
+  if (missing.length > 0) {
+    const missingSet = new Set(missing);
+    const store = useDownloadStore.getState();
+    store.batchUpdateDownloadTasks(
+      store.downloadTasks.map((t) =>
+        missingSet.has(t.gid)
+          ? {
+              ...t,
+              status: AriaStatus.Error,
+              error: '任务已在 aria2 中失效，请重新下载',
+              updatedAt: now,
+            }
+          : t,
+      ),
+    );
+    store.setAutoSyncTaskIds(ids.filter((id) => !missingSet.has(id)));
+    log().warn('清理失效的下载任务 GID', { removed: missing.length });
+  }
+
   const { downloadTasks, batchUpdateDownloadTasks } =
     useDownloadStore.getState();
   const newTasks = await Promise.all(

@@ -76,7 +76,7 @@ export function useTextSelectionMenu(): {
       onMouseDown={(e) => e.stopPropagation()}
     >
       <Menu
-        className="min-w-[11rem] rounded-md border-[1px] border-gray-200 shadow-lg"
+        className="min-w-[11rem] rounded-md border-[1px] border-app-border-2 shadow-lg"
         items={[
           { key: 'copy', label: '复制', icon: <CopyOutlined /> },
           { key: 'selectAll', label: '全选', icon: <SelectOutlined /> },

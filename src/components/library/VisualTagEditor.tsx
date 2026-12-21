@@ -94,7 +94,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
     setAddText('');
   };
 
-  const muted = 'text-gray-400';
+  const muted = 'text-app-text-5';
   const chipStyle = dark ? visionCatChipStyleDark : visionCatChipStyle;
 
   return (
@@ -140,7 +140,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
                   className={`ml-0.5 bg-transparent leading-none transition-opacity hover:opacity-100 ${
                     dark
                       ? 'text-white/75 hover:text-white'
-                      : 'text-gray-500 hover:text-gray-800'
+                      : 'text-app-text-4 hover:text-app-text-1'
                   }`}
                   title="删除该标签"
                   disabled={busy}
@@ -155,7 +155,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
       )}
       <div
         className={`flex items-center gap-2 ${compact ? '' : 'border-t pt-3'} ${
-          dark ? 'border-white/10' : 'border-gray-100'
+          dark ? 'border-white/10' : 'border-app-border-1'
         }`}
       >
         <select
@@ -164,7 +164,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
           className={`h-6 shrink-0 rounded border px-1 text-xs ${
             dark
               ? 'border-white/20 bg-[#26282c] text-white'
-              : 'border-gray-300 bg-white text-gray-700'
+              : 'border-app-border-3 bg-app-surface text-app-text-2'
           }`}
         >
           {CATS.map((c) => (
@@ -221,7 +221,7 @@ export const VisualTagEditor: React.FC<Props> = ({
       width={520}
     >
       {fileLabel && (
-        <p className="mb-2 truncate text-xs text-gray-400" title={fileLabel}>
+        <p className="mb-2 truncate text-xs text-app-text-5" title={fileLabel}>
           {fileLabel}
         </p>
       )}

@@ -4,7 +4,8 @@ import {
   cacheThumbFromUrl,
   generateImageThumbUrl,
   generateVideoThumbUrl,
-  getCachedThumbUrl,
+  peekCachedThumbUrl,
+  prefetchCachedThumbs,
 } from '../utils/thumbnail';
 import {
   getHistoryByPaths,
@@ -35,6 +36,29 @@ export interface ThumbCacheResult {
   skipped: number;
   failed: number;
   aborted: boolean;
+}
+
+/** 并发受限的任务池：signal 中止后不再领取新任务 */
+async function runPool<T>(
+  items: T[],
+  limit: number,
+  signal: AbortSignal,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let cursor = 0;
+  const run = async () => {
+    while (cursor < items.length) {
+      if (signal.aborted) return;
+      const index = cursor;
+      cursor += 1;
+      await worker(items[index]);
+    }
+  };
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(limit, items.length)) },
+    () => run(),
+  );
+  await Promise.all(workers);
 }
 
 /**
@@ -75,38 +99,48 @@ export async function runThumbCache(
     onProgress({ ...progress });
   }
 
-  // 阶段二：逐个生成（已缓存的跳过）
+  if (signal.aborted) {
+    return {
+      total: images.length,
+      generated: 0,
+      skipped: 0,
+      failed: 0,
+      aborted: true,
+    };
+  }
+
+  // 阶段二：并发生成（先一次批量查缓存命中，避免逐张 exists IPC）
   progress.phase = 'generating';
   progress.totalFiles = images.length;
   progress.processedFiles = 0;
   onProgress({ ...progress });
+  await prefetchCachedThumbs(images);
 
   let generated = 0;
   let skipped = 0;
   let failed = 0;
-  for (const path of images) {
-    if (signal.aborted) break;
-    const cached = await getCachedThumbUrl(path);
-    if (cached) {
+  let processed = 0;
+  const report = (force = false) => {
+    if (!force && processed % 5 !== 0) return;
+    progress.processedFiles = processed;
+    progress.generated = generated;
+    progress.skipped = skipped;
+    progress.failed = failed;
+    onProgress({ ...progress });
+  };
+
+  await runPool(images, 6, signal, async (path) => {
+    if (peekCachedThumbUrl(path)) {
       skipped += 1;
     } else if (await generateImageThumbUrl(path)) {
       generated += 1;
     } else {
       failed += 1;
     }
-    progress.processedFiles += 1;
-    // 每 5 个才推一次进度，避免上千次无谓的 store 更新/React 重渲染
-    if (progress.processedFiles % 5 === 0) {
-      progress.generated = generated;
-      progress.skipped = skipped;
-      progress.failed = failed;
-      onProgress({ ...progress });
-    }
-  }
-  progress.generated = generated;
-  progress.skipped = skipped;
-  progress.failed = failed;
-  onProgress({ ...progress });
+    processed += 1;
+    report();
+  });
+  report(true);
 
   return {
     total: images.length,
@@ -118,8 +152,8 @@ export async function runThumbCache(
 }
 
 /**
- * 一键为本地库的**视频/动图**填充封面缓存：用下载历史里的**在线封面**写入缩略图缓存。
- * 不现场解码视频（那个又慢又费资源），只在有在线封面时写入。
+ * 一键为本地库的**视频/动图**填充封面缓存：优先 ffmpeg 取首帧，失败回退下载历史里的在线封面。
+ * 不现场解码视频（那个又慢又费资源），并发受限。
  */
 export async function runVideoCoverCache(
   onProgress: (progress: ThumbCacheProgress) => void,
@@ -155,19 +189,40 @@ export async function runVideoCoverCache(
     onProgress({ ...progress });
   }
 
-  // 阶段二：逐个用在线封面填充（已缓存的跳过）
+  if (signal.aborted) {
+    return {
+      total: videos.length,
+      generated: 0,
+      skipped: 0,
+      failed: 0,
+      aborted: true,
+    };
+  }
+
+  // 阶段二：并发填充（已缓存的跳过）
   progress.phase = 'generating';
   progress.totalFiles = videos.length;
   progress.processedFiles = 0;
   onProgress({ ...progress });
+  await prefetchCachedThumbs(videos);
 
   let generated = 0;
   let skipped = 0;
   let failed = 0;
-  for (const p of videos) {
-    if (signal.aborted) break;
-    const cached = await getCachedThumbUrl(p);
-    if (cached) {
+  let processed = 0;
+  const report = (force = false) => {
+    if (!force && processed % 5 !== 0) return;
+    progress.processedFiles = processed;
+    progress.generated = generated;
+    progress.skipped = skipped;
+    progress.failed = failed;
+    onProgress({ ...progress });
+  };
+
+  // 视频取帧实际并发由 thumbnail.ts 的 videoLimiter 再限到 2；
+  // 这里 3 允许「一个在等网络/ffmpeg 时另一路继续」且不至于起太多进程。
+  await runPool(videos, 3, signal, async (p) => {
+    if (peekCachedThumbUrl(p)) {
       skipped += 1;
     } else if (await generateVideoThumbUrl(p)) {
       // 优先 ffmpeg 取真实首帧（约 0.15s/个）
@@ -179,18 +234,10 @@ export async function runVideoCoverCache(
       if (await cacheThumbFromUrl(p, url)) generated += 1;
       else failed += 1;
     }
-    progress.processedFiles += 1;
-    if (progress.processedFiles % 5 === 0) {
-      progress.generated = generated;
-      progress.skipped = skipped;
-      progress.failed = failed;
-      onProgress({ ...progress });
-    }
-  }
-  progress.generated = generated;
-  progress.skipped = skipped;
-  progress.failed = failed;
-  onProgress({ ...progress });
+    processed += 1;
+    report();
+  });
+  report(true);
 
   return {
     total: videos.length,

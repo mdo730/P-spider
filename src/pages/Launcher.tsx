@@ -652,7 +652,7 @@ export const LauncherPage: React.FC = () => {
   };
 
   const librarySwitcher = (
-    <div className="flex items-center gap-1 px-2 py-2 border-b-[1px] border-gray-100">
+    <div className="flex items-center gap-1 px-2 py-2 border-b-[1px] border-app-border-1">
       <Select
         size="small"
         className="flex-1 min-w-0"
@@ -710,7 +710,7 @@ export const LauncherPage: React.FC = () => {
           aria-label={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
           title={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
           onClick={() => setSidebarCollapsed((v) => !v)}
-          className="flex w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-400 transition-colors hover:text-gray-800"
+          className="flex w-7 shrink-0 items-center justify-center rounded-md border border-app-border-2 bg-app-surface text-app-text-5 transition-colors hover:text-app-text-1"
         >
           {sidebarCollapsed ? <RightOutlined /> : <LeftOutlined />}
         </button>
@@ -721,19 +721,19 @@ export const LauncherPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 pb-2">
             <Input
               allowClear
-              prefix={<SearchOutlined className="text-gray-300" />}
+              prefix={<SearchOutlined className="text-app-text-6" />}
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               placeholder="搜索名称或标签"
               className="w-56"
             />
-            <span className="text-sm text-gray-400">
+            <span className="text-sm text-app-text-5">
               共 {activeEntries.length} 个
               {filtered.length !== activeEntries.length
                 ? ` · 当前 ${filtered.length} 个`
                 : ''}
             </span>
-            <span className="text-xs text-gray-300">
+            <span className="text-xs text-app-text-6">
               支持把 exe / 快捷方式 / 文件夹拖进页面；图片拖到卡片上可设为图标
             </span>
             <span className="ml-auto" />
@@ -814,7 +814,7 @@ export const LauncherPage: React.FC = () => {
           onPressEnter={confirmTagEdit}
         />
         {tagEdit?.mode === 'create' && tagEdit.parentId && (
-          <p className="mt-2 text-xs text-gray-400">
+          <p className="mt-2 text-xs text-app-text-5">
             将创建为「{tagById.get(tagEdit.parentId)?.name || '父标签'}
             」的子标签
           </p>
@@ -836,7 +836,7 @@ export const LauncherPage: React.FC = () => {
                 onBlur={(e) => renameLibrary(l.id, e.target.value)}
                 className="w-40 shrink-0"
               />
-              <span className="min-w-0 flex-1 truncate text-xs text-gray-400">
+              <span className="min-w-0 flex-1 truncate text-xs text-app-text-5">
                 {l.id === activeLibraryId
                   ? `当前 · ${activeEntries.length} 个启动项`
                   : `${entries.filter((e) => e.libraryId === l.id).length} 个启动项`}
@@ -852,8 +852,8 @@ export const LauncherPage: React.FC = () => {
             </div>
           ))}
         </div>
-        <div className="mt-4 border-t-[1px] border-gray-100 pt-3">
-          <div className="mb-2 text-sm text-gray-500">新建库</div>
+        <div className="mt-4 border-t-[1px] border-app-border-1 pt-3">
+          <div className="mb-2 text-sm text-app-text-4">新建库</div>
           <div className="flex items-center gap-2">
             <Input
               size="small"
@@ -867,7 +867,7 @@ export const LauncherPage: React.FC = () => {
             </Button>
           </div>
         </div>
-        <div className="mt-3 text-xs text-gray-400">
+        <div className="mt-3 text-xs text-app-text-5">
           每个库的启动项和标签相互独立；删除库只删除配置，不会删除磁盘里的文件。
         </div>
       </Modal>
@@ -950,10 +950,10 @@ const EntryCard: React.FC<EntryCardProps> = ({
         onDoubleClick={onLaunch}
         onPointerDown={onPointerDown}
         className={clsx(
-          'relative cursor-grab select-none overflow-hidden rounded-md border-[1px] bg-white transition-shadow hover:shadow-sm active:cursor-grabbing',
+          'relative cursor-grab select-none overflow-hidden rounded-md border-[1px] bg-app-surface transition-shadow hover:shadow-sm active:cursor-grabbing',
           selected
             ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
-            : 'border-gray-100',
+            : 'border-app-border-1',
           iconHover && 'ring-2 ring-ant-color-primary',
           dragging && 'opacity-40',
         )}
@@ -978,7 +978,7 @@ const EntryCard: React.FC<EntryCardProps> = ({
             {tagNames.slice(0, 3).map((name) => (
               <span
                 key={name}
-                className="max-w-full truncate rounded bg-gray-100 px-1 text-[10px] leading-4 text-gray-500"
+                className="max-w-full truncate rounded bg-app-surface-2 px-1 text-[10px] leading-4 text-app-text-4"
               >
                 {name}
               </span>

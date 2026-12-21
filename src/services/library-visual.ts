@@ -36,34 +36,71 @@ async function visualTagsPath(): Promise<string> {
   return await path.join(await path.appDataDir(), 'library-visual-tags.jsonl');
 }
 
-/** 读取索引（文件路径 → 记录，后写覆盖前写） */
-export async function readLibraryVisualTags(): Promise<
-  Map<string, VisualRecord>
-> {
+// 模块级缓存：避免每次进入 FolderDetail / FolderGrid 都重新读盘解析整个 jsonl
+let visualCache: Map<string, VisualRecord> | null = null;
+let visualLoading: Promise<Map<string, VisualRecord> | null> | null = null;
+
+async function loadLibraryVisualTags(): Promise<Map<
+  string,
+  VisualRecord
+> | null> {
   const map = new Map<string, VisualRecord>();
   try {
     const file = await visualTagsPath();
     if (!(await fs.exists(file))) return map;
     const text = await fs.readTextFile(file);
-    for (const line of text.split('\n')) {
-      const s = line.trim();
-      if (!s) continue;
-      try {
-        const rec = JSON.parse(s) as VisualRecord;
-        if (rec?.postId) map.set(rec.postId, rec);
-      } catch {
-        // 跳过坏行
+    const lines = text.split('\n');
+    // 索引可能很大（几十 MB）：分片解析并让出事件循环，避免首次进入本地库时主线程长时间卡死
+    const CHUNK = 2000;
+    for (let i = 0; i < lines.length; i += CHUNK) {
+      if (i > 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const end = Math.min(i + CHUNK, lines.length);
+      for (let j = i; j < end; j += 1) {
+        const s = lines[j].trim();
+        if (!s) continue;
+        try {
+          const rec = JSON.parse(s) as VisualRecord;
+          if (rec?.postId) map.set(rec.postId, rec);
+        } catch {
+          // 跳过坏行
+        }
       }
     }
+    return map;
   } catch (err) {
     logger().warn('读取本地库视觉标签索引失败', err);
+    return null;
   }
-  return map;
+}
+
+/** 读取索引（文件路径 → 记录，后写覆盖前写）；返回副本，调用方可安全修改 */
+export async function readLibraryVisualTags(): Promise<
+  Map<string, VisualRecord>
+> {
+  if (visualCache) return new Map(visualCache);
+  if (!visualLoading) {
+    visualLoading = loadLibraryVisualTags().finally(() => {
+      visualLoading = null;
+    });
+  }
+  const loaded = await visualLoading;
+  if (loaded) {
+    visualCache = loaded;
+    return new Map(loaded);
+  }
+  return new Map();
+}
+
+/** 手动使视觉标签内存缓存失效（外部改动索引文件时使用） */
+export function invalidateLibraryVisualCache(): void {
+  visualCache = null;
 }
 
 async function appendVisualRecord(rec: VisualRecord): Promise<void> {
   const file = await visualTagsPath();
   await fs.writeTextFile(file, JSON.stringify(rec) + '\n', { append: true });
+  // 增量更新内存缓存，避免下次读取重新解析整份 jsonl
+  if (visualCache && rec?.postId) visualCache.set(rec.postId, rec);
 }
 
 function normPath(p: string): string {
@@ -98,6 +135,7 @@ export async function renameLibraryVisualKeys(
     }
   }
   await fs.writeTextFile(file, out.join('\n') + (out.length ? '\n' : ''));
+  visualCache = null;
 }
 
 /**
@@ -132,6 +170,7 @@ export async function clearLibraryVisualTags(
   }
   if (removed > 0) {
     await fs.writeTextFile(file, kept.join('\n') + (kept.length ? '\n' : ''));
+    visualCache = null;
   }
   return removed;
 }

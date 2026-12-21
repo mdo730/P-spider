@@ -52,14 +52,15 @@ export function rgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** 标签/胶囊的「淡底 + 同色描边 + 深字」样式（低饱和、可读） */
+/** 标签/胶囊的「淡底 + 同色描边 + 主题适配字色」样式（低饱和、可读；深色下自动用浅字） */
 export function tagChipStyle(name: string): CSSProperties {
   const c = tagColor(name);
   return {
-    color: '#3f3f46',
+    ['--tag-color' as string]: c,
+    color: 'var(--tag-chip-fg, #3f3f46)',
     backgroundColor: rgba(c, 0.16),
     borderColor: rgba(c, 0.45),
-  };
+  } as CSSProperties;
 }
 
 /** 选中态胶囊（用同色实底） */
@@ -116,14 +117,15 @@ export function visionCatColor(cat: string): string {
   return VISION_PALETTE[hashString(cat || '') % VISION_PALETTE.length];
 }
 
-/** 视觉分类胶囊（淡底 + 同色描边 + 深字） */
+/** 视觉分类胶囊（淡底 + 同色描边 + 主题适配字色） */
 export function visionCatChipStyle(cat: string): CSSProperties {
   const c = visionCatColor(cat);
   return {
-    color: '#3f3f46',
+    ['--tag-color' as string]: c,
+    color: 'var(--tag-chip-fg, #3f3f46)',
     backgroundColor: rgba(c, 0.16),
     borderColor: rgba(c, 0.5),
-  };
+  } as CSSProperties;
 }
 
 /** 视觉分类胶囊·选中（同色实底） */

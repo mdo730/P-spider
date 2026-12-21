@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod full_sync;
 mod fsutil;
 mod hpoi_index;
 mod open_url;
@@ -128,9 +129,11 @@ fn main() {
         std::process::exit(0);
     }
 
-    // 主实例：清理上次异常退出残留的自家 mihomo（按路径精确匹配，避免占端口）
+    // 主实例：清理上次异常退出残留的自家 mihomo / aria2c（按路径精确匹配，避免误杀/占端口）
     #[cfg(windows)]
     clash::kill_orphans();
+    #[cfg(windows)]
+    clash::kill_aria2_orphans();
 
     let show_item = CustomMenuItem::new("show", "显示窗口");
     let quit_item = CustomMenuItem::new("quit", "退出");
@@ -260,6 +263,8 @@ fn main() {
           image_search::set_image_search_explorer_menu,
           backup::export_user_backup,
           backup::import_user_backup,
+          full_sync::export_all_data,
+          full_sync::import_all_data,
           hpoi_index::import_hpoi_index,
           hpoi_index::install_bundled_hpoi_index,
           open_url::open_url_foreground,
@@ -269,6 +274,10 @@ fn main() {
           fsutil::copy_files_to_clipboard,
           fsutil::convert_video_to_gif,
           fsutil::video_thumbnail,
+          fsutil::check_cached_thumbs,
+          fsutil::summarize_library_root,
+          fsutil::summarize_library_folder,
+          fsutil::scan_library_dir,
           fsutil::download_and_convert_ugoira,
           fsutil::copy_image_to_clipboard,
           clash::clash_core_status,

@@ -26,7 +26,7 @@ const HpoiThumb: React.FC<{ cover?: string; className?: string }> = ({
 }) => {
   const src = useRemoteImageSrc(hpoiCoverUrl(cover), HPOI_IMG_OPTS);
   if (!src) {
-    return <div className={`${className || ''} bg-gray-100 rounded`} />;
+    return <div className={`${className || ''} bg-app-surface-2 rounded`} />;
   }
   return (
     <img
@@ -144,12 +144,12 @@ export const HpoiMatchPanel: React.FC<{
 
   return (
     <div className="fixed right-6 top-24 z-40 w-72">
-      <div className="rounded-2xl bg-white/95 backdrop-blur shadow-2xl ring-1 ring-black/5 p-3">
+      <div className="rounded-2xl bg-app-white/95 backdrop-blur shadow-2xl ring-1 ring-app-text-1/5 p-3">
         <div className="text-sm font-medium mb-2 flex items-center gap-2">
           <span>Hpoi 匹配</span>
           {(loading || saving) && <Spin size="small" />}
           <button
-            className="ml-auto text-xs text-gray-400 hover:text-gray-700"
+            className="ml-auto text-xs text-app-text-5 hover:text-app-text-2"
             onClick={() => setOpen((v) => !v)}
           >
             {open ? '收起' : '展开'}
@@ -175,11 +175,11 @@ export const HpoiMatchPanel: React.FC<{
                     >
                       {matched.nameCN}
                     </a>
-                    <div className="text-xs text-gray-400 mt-0.5">
+                    <div className="text-xs text-app-text-5 mt-0.5">
                       {matched.companyName}
                       {matched.scale ? ` · 1/${matched.scale}` : ''}
                     </div>
-                    <div className="text-xs text-gray-400">
+                    <div className="text-xs text-app-text-5">
                       {matched.rating ? `★${matched.rating}` : ''}
                       {matched.commentCount
                         ? `${matched.rating ? ' · ' : ''}${matched.commentCount} 人评`
@@ -219,7 +219,7 @@ export const HpoiMatchPanel: React.FC<{
                 </div>
               </div>
             ) : loading ? (
-              <div className="py-4 text-center text-xs text-gray-400">
+              <div className="py-4 text-center text-xs text-app-text-5">
                 查询中…
               </div>
             ) : err ? (
@@ -240,7 +240,7 @@ export const HpoiMatchPanel: React.FC<{
                       <div className="text-sm leading-snug line-clamp-2">
                         {c.nameCN}
                       </div>
-                      <div className="text-xs text-gray-400 mt-0.5">
+                      <div className="text-xs text-app-text-5 mt-0.5">
                         {c.companyName}
                         {c.scale ? ` · 1/${c.scale}` : ''}
                       </div>
@@ -249,7 +249,7 @@ export const HpoiMatchPanel: React.FC<{
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-gray-400">
+              <div className="text-xs text-app-text-5">
                 {excludeRef.current.length > 0
                   ? '没有更多候选了'
                   : '未找到候选'}
@@ -289,7 +289,7 @@ export const HpoiMatchPanel: React.FC<{
                     </Button>
                   </div>
                 )}
-                <div className="mt-1 text-xs text-gray-300">
+                <div className="mt-1 text-xs text-app-text-6">
                   都不对？用顶部「Hpoi」按钮手动搜，再贴链接校正
                 </div>
               </>

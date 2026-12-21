@@ -1,4 +1,4 @@
-import { getErrorMessage } from '../utils/error';
+import { errorInfo, getErrorMessage } from '../utils/error';
 import { nanoid } from 'nanoid';
 import * as R from 'ramda';
 import dayjs from 'dayjs';
@@ -71,6 +71,11 @@ const DEFAULT_THROTTLE = { limit: 2, gapMs: 400 };
 const ERROR_RETRY_MS = 5 * 60 * 1000;
 /** 全局闸门：避免定时调度与手动「一键刷新」叠加成双倍并发 */
 let checking = false;
+/**
+ * X 限流冷却截止时间（epoch ms）。X 的 429 会带 `x-rate-limit-reset`，
+ * 冷却期内直接跳过请求，避免整轮订阅反复撞墙、把配额越耗越久。
+ */
+let rateLimitedUntil = 0;
 
 async function checkSubscriptionsThrottled(
   subs: Subscription[],
@@ -112,7 +117,7 @@ async function checkSubscriptionsThrottled(
             log().error('Subscription check failed', {
               id: sub.id,
               source,
-              err,
+              err: errorInfo(err),
             });
           }
           done += 1;
@@ -245,7 +250,10 @@ export const useSubscriptionStore = create(
         // 立即返回，首次基线检查放到后台异步执行，不阻塞 UI
         setTimeout(() => {
           checkSubscription(sub).catch((err) => {
-            log().error('Initial subscription check failed', { id, err });
+            log().error('Initial subscription check failed', {
+              id,
+              err: errorInfo(err),
+            });
           });
         }, 0);
         return 'created';
@@ -382,7 +390,7 @@ export const useSubscriptionStore = create(
               checkSubscription(sub).catch((err) => {
                 log().error('Imported subscription check failed', {
                   id: sub.id,
-                  err,
+                  err: errorInfo(err),
                 });
               });
             }, 0);
@@ -476,6 +484,20 @@ async function checkTwitterSubscription(
     return { downloaded: 0 };
   }
 
+  // X 限流冷却中：不再发请求，等窗口重置
+  if (Date.now() < rateLimitedUntil) {
+    const mins = Math.max(
+      1,
+      Math.ceil((rateLimitedUntil - Date.now()) / 60000),
+    );
+    update({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      errorMessage: `X 限流中，约 ${mins} 分钟后重试`,
+    });
+    return { downloaded: 0 };
+  }
+
   update({ status: 'running', errorMessage: undefined });
 
   try {
@@ -559,7 +581,7 @@ async function checkTwitterSubscription(
       try {
         await syncSubscriptionRetweets(sub, user);
       } catch (err) {
-        log().warn('同步转贴失败', { id: sub.id, err });
+        log().warn('同步转贴失败', { id: sub.id, err: errorInfo(err) });
       }
     }
 
@@ -575,12 +597,25 @@ async function checkTwitterSubscription(
 
     return { downloaded };
   } catch (err: unknown) {
-    log().error('Subscription check failed', { id: sub.id, err });
+    log().error('Subscription check failed', {
+      id: sub.id,
+      err: errorInfo(err),
+    });
+    const resetAt = (err as { rateLimitReset?: number })?.rateLimitReset;
+    let message = getErrorMessage(err) || '未知原因';
+    if (resetAt && resetAt > Date.now()) {
+      rateLimitedUntil = resetAt;
+      const hm = new Date(resetAt).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      message = `X 限流，${hm} 后重试`;
+    }
     update({
       status: 'error',
       // 关键：失败也要记时间，否则调度器每秒都判定「从未检查过」而无限重试
       lastCheckedAt: Date.now(),
-      errorMessage: getErrorMessage(err) || '未知原因',
+      errorMessage: message,
     });
     return { downloaded: 0 };
   }
@@ -763,7 +798,10 @@ async function checkArchiverSubscription(
 
     return { downloaded };
   } catch (err: unknown) {
-    log().error('Pawchive subscription check failed', { id: sub.id, err });
+    log().error('Pawchive subscription check failed', {
+      id: sub.id,
+      err: errorInfo(err),
+    });
     update({
       status: 'error',
       lastCheckedAt: Date.now(),
@@ -885,7 +923,10 @@ async function checkPixivSubscription(
 
     return { downloaded };
   } catch (err: unknown) {
-    log().error('pixiv subscription check failed', { id: sub.id, err });
+    log().error('pixiv subscription check failed', {
+      id: sub.id,
+      err: errorInfo(err),
+    });
     update({
       status: 'error',
       lastCheckedAt: Date.now(),

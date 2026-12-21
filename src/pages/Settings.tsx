@@ -44,6 +44,7 @@ import { openUrlForeground, showInFolder } from '../utils/shell';
 import { path } from '@tauri-apps/api';
 import { useSubscriptionStore } from '../stores/subscription';
 import { clearThumbCache, getThumbCacheStats } from '../utils/thumbnail';
+import { THEME_OPTIONS, normalizeThemePreference } from '../utils/theme';
 import { LibraryFolderStats, formatBytes } from '../utils/library';
 import { useLibraryTraceStore } from '../stores/library-trace';
 import { useArchiverRenameStore } from '../stores/archiver-rename';
@@ -71,6 +72,11 @@ import {
 } from '../services/moeyo';
 import dayjs, { Dayjs } from 'dayjs';
 import { exportUserBackup, importUserBackup } from '../services/user-backup';
+import {
+  applyImport,
+  exportAllData,
+  pickAndPreviewImport,
+} from '../services/full-sync';
 import {
   buildPixivLoginUrl,
   exchangePixivCode,
@@ -308,7 +314,12 @@ export const Settings: React.FC = () => {
         await updateOne('builtinProxy', 'savedEnable', proxyCfg.enable);
         await updateOne('builtinProxy', 'subscriptionUrl', sub);
         await updateOne('builtinProxy', 'enable', true);
-        await useClashStore.getState().start(sub, builtinCfg.port || 7899);
+        const filteredV6 = await useClashStore
+          .getState()
+          .start(sub, builtinCfg.port || 7899);
+        if (filteredV6 > 0) {
+          message.info(`已自动隐藏 ${filteredV6} 个本机无法连接的 IPv6 节点`);
+        }
         message.success('内置代理已启动');
       } else {
         await useClashStore.getState().stop();
@@ -747,6 +758,76 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const onExportAllData = async () => {
+    setBackupBusy(true);
+    try {
+      const r = await exportAllData();
+      if (!r) return;
+      message.success(`已导出 ${r.files.length} 个数据文件`);
+    } catch (err: unknown) {
+      message.error(`导出失败：${getErrorMessage(err) || '未知原因'}`);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const onImportAllData = async () => {
+    setBackupBusy(true);
+    try {
+      const picked = await pickAndPreviewImport();
+      if (!picked) return;
+      const { src, preview } = picked;
+      const changed = preview.files.filter((f) => f.changed && f.added > 0);
+      modal.confirm({
+        title: '确认导入（增量）',
+        width: 560,
+        content: (
+          <div className="space-y-2 text-sm">
+            <p>
+              将新增约 <b>{preview.totalAdded}</b> 条数据，冲突以本机为准：
+            </p>
+            <ul className="max-h-56 overflow-auto rounded bg-app-surface-2 p-2 text-xs">
+              {changed.length === 0 ? (
+                <li className="text-app-text-5">没有可新增的数据</li>
+              ) : (
+                changed.map((f) => (
+                  <li key={f.name}>
+                    {f.name}: +{f.added}
+                  </li>
+                ))
+              )}
+            </ul>
+            <p className="text-xs text-app-text-5">
+              数据包路径：{preview.oldRoot || '(未记录)'}
+              <br />
+              本机路径：{preview.newRoot || '(未设置)'}
+            </p>
+            <p className="text-xs text-app-text-5">
+              导入不会删除本机数据；完成后需要重启（history.db 会重建）。
+            </p>
+          </div>
+        ),
+        okText: '开始导入',
+        cancelText: '取消',
+        onOk: async () => {
+          const r = await applyImport(src);
+          message.success(`导入完成，新增 ${r.totalAdded} 条`);
+          modal.confirm({
+            title: '导入完成，需重启生效',
+            content: '数据已合并，是否立即重启以重建索引？',
+            okText: '立即重启',
+            cancelText: '稍后手动重启',
+            onOk: () => invoke('relaunch_app'),
+          });
+        },
+      });
+    } catch (err: unknown) {
+      message.error(`导入失败：${getErrorMessage(err) || '未知原因'}`);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const onImportBackup = async () => {
     setBackupBusy(true);
     try {
@@ -780,7 +861,7 @@ export const Settings: React.FC = () => {
                     'w-full rounded-md px-3 py-2 text-left text-sm transition-colors',
                     settingsTab === g.key
                       ? 'bg-ant-color-primary text-white'
-                      : 'text-gray-600 hover:bg-gray-100',
+                      : 'text-app-text-3 hover:bg-app-hover',
                   )}
                 >
                   {g.label}
@@ -916,13 +997,13 @@ export const Settings: React.FC = () => {
                   checked={launcher.featureEnabled}
                   onChange={(v) => launcher.setFeatureEnabled(v)}
                 />
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   {launcher.featureEnabled
                     ? `已添加 ${launcher.entries.length} 个启动项`
                     : '默认关闭，开启后侧栏显示「启动器」'}
                 </span>
               </div>
-              <p className="mt-2 text-sm text-gray-400">
+              <p className="mt-2 text-sm text-app-text-5">
                 把 exe / 快捷方式（.lnk、.url）/
                 文件夹加到启动器里，按标签树分类，单击选中、双击启动。
               </p>
@@ -944,12 +1025,37 @@ export const Settings: React.FC = () => {
                   导入用户数据
                 </Button>
               </div>
-              <p className="text-sm text-gray-400 mt-2">
+              <p className="text-sm text-app-text-5 mt-2">
                 订阅导出为 JSON（导入为追加，已存在自动跳过）；用户数据导出为
                 zip（设置 / 订阅 / 标签 / 收藏 /
                 转贴等，不含下载历史与站点缓存）， 导入后
-                <span className="text-gray-500">需重启应用生效</span>
+                <span className="text-app-text-4">需重启应用生效</span>
                 （原文件保留为 *.pre-import 备份）。
+              </p>
+            </Section>
+            <Section
+              title="全量迁移（换电脑）"
+              name="fullSync"
+              titleIcon={<FolderOutlined />}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Button loading={backupBusy} onClick={onExportAllData}>
+                  导出全部数据
+                </Button>
+                <Button loading={backupBusy} onClick={onImportAllData}>
+                  导入数据（增量）
+                </Button>
+              </div>
+              <p className="text-sm text-app-text-5 mt-2">
+                导出包含下载历史 / 溯源 / 视觉标签 / 库分类与封面 / 订阅 /
+                启动器等，
+                <span className="text-app-text-4">不含 Cookie 和日志</span>
+                。导入只做并集，冲突以本机为准，可重复执行；路径会自动从旧目录映射到当前的下载目录。
+              </p>
+              <p className="text-sm text-app-text-5 mt-1">
+                导入后
+                <span className="text-app-text-4">需重启应用</span>
+                （history.db 会重建），原文件保留为 *.bak-import-* 备份。
               </p>
             </Section>
             <Modal
@@ -959,7 +1065,7 @@ export const Settings: React.FC = () => {
               onCancel={() => setSidebarModalOpen(false)}
               destroyOnClose
             >
-              <p className="text-sm text-gray-400 mb-3">
+              <p className="text-sm text-app-text-5 mb-3">
                 用箭头调整页面顺序；开关控制显示/隐藏。可隐藏：X主页 / Pawchive
                 / 本地库 / 启动器 / 统计 / fig-memo / moeyo /
                 pixiv；其余页面（时间流 / 订阅 / 下载管理 / 设置 /
@@ -993,7 +1099,7 @@ export const Settings: React.FC = () => {
                         disabled={!hideable}
                         onChange={(checked) => setSidebarHidden(r.id, checked)}
                       />
-                      <span className="text-xs text-gray-400 w-16">
+                      <span className="text-xs text-app-text-5 w-16">
                         {hideable ? (isHidden ? '已隐藏' : '显示') : '常显'}
                       </span>
                     </li>
@@ -1033,19 +1139,19 @@ export const Settings: React.FC = () => {
                 >
                   {thumbCache.running ? '取消生成' : '一键生成缩略图缓存'}
                 </Button>
-                <span className="text-sm text-gray-500 shrink-0 whitespace-nowrap">
+                <span className="text-sm text-app-text-4 shrink-0 whitespace-nowrap">
                   当前缓存：
                   {cacheStats
                     ? `${formatBytes(cacheStats.totalBytes)}（${cacheStats.fileCount} 个文件）`
                     : '计算中…'}
                 </span>
               </div>
-              <p className="text-sm text-gray-400 mt-2">{thumbStatusText}</p>
-              <p className="text-sm text-gray-400 mt-1">
+              <p className="text-sm text-app-text-5 mt-2">{thumbStatusText}</p>
+              <p className="text-sm text-app-text-5 mt-1">
                 本地库浏览时会为图片生成缩略图缓存（存于应用数据目录
                 thumb-cache）。可一键为现有图片预生成，之后浏览不再有初次载入卡顿；清除后下次浏览会重新生成，不影响原始文件。
               </p>
-              <div className="mt-4 pt-4 border-t-[1px] border-gray-100">
+              <div className="mt-4 pt-4 border-t-[1px] border-app-border-1">
                 <div className="flex items-center gap-3">
                   <Button
                     type="primary"
@@ -1056,7 +1162,7 @@ export const Settings: React.FC = () => {
                   >
                     {trace.running ? '取消溯源' : '重新溯源本地库（联网）'}
                   </Button>
-                  <span className="text-sm text-gray-500">
+                  <span className="text-sm text-app-text-4">
                     {traceStatusText}
                   </span>
                 </div>
@@ -1074,7 +1180,7 @@ export const Settings: React.FC = () => {
                       ? '取消回溯'
                       : '回溯归档站文件名（联网）'}
                   </Button>
-                  <span className="text-sm text-gray-500">
+                  <span className="text-sm text-app-text-4">
                     {archiverRenameStatusText}
                   </span>
                 </div>
@@ -1089,11 +1195,11 @@ export const Settings: React.FC = () => {
                   >
                     {videoCover.running ? '取消' : '批量生成视频封面'}
                   </Button>
-                  <span className="text-sm text-gray-500">
+                  <span className="text-sm text-app-text-4">
                     {videoCoverStatusText}
                   </span>
                 </div>
-                <p className="text-sm text-gray-400 mt-2">
+                <p className="text-sm text-app-text-5 mt-2">
                   视频封面用系统 ffmpeg 取首帧（约 0.15 秒/个，需已安装 ffmpeg
                   并在 PATH 中）；没 ffmpeg
                   时回退在线封面。浏览时命中缓存即秒开，
@@ -1108,7 +1214,7 @@ export const Settings: React.FC = () => {
             >
               <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
                 <label className="flex items-center gap-2">
-                  <span className="text-gray-500">切割方向</span>
+                  <span className="text-app-text-4">切割方向</span>
                   <Segmented
                     size="small"
                     value={splitCfg.direction}
@@ -1123,7 +1229,7 @@ export const Settings: React.FC = () => {
                   className="flex items-center gap-2"
                   title="本地库 / fig-memo / 时间流 右键图片「复制切割图像」时按此预设切割；结果以文件形式进剪贴板（粘贴即 N 张图）"
                 >
-                  <span className="text-gray-500">切割条数</span>
+                  <span className="text-app-text-4">切割条数</span>
                   <InputNumber
                     size="small"
                     min={2}
@@ -1136,7 +1242,7 @@ export const Settings: React.FC = () => {
                   className="flex items-center gap-2"
                   title="开启后除图片外，还会把「作者ID / 原文链接」以文本形式一并写入剪贴板"
                 >
-                  <span className="text-gray-500">附带作者 / 原帖信息</span>
+                  <span className="text-app-text-4">附带作者 / 原帖信息</span>
                   <Switch
                     size="small"
                     checked={splitCfg.appendSourceInfo === true}
@@ -1155,7 +1261,7 @@ export const Settings: React.FC = () => {
                   className="flex items-center gap-2"
                   title="时间流每条正文超过此字数即折叠"
                 >
-                  <span className="text-gray-500">正文最大字数</span>
+                  <span className="text-app-text-4">正文最大字数</span>
                   <InputNumber
                     size="small"
                     min={20}
@@ -1170,7 +1276,7 @@ export const Settings: React.FC = () => {
                   className="flex items-center gap-2"
                   title="时间流每条最多展示的图片数，超出折叠"
                 >
-                  <span className="text-gray-500">单条最大图片数</span>
+                  <span className="text-app-text-4">单条最大图片数</span>
                   <InputNumber
                     size="small"
                     min={1}
@@ -1183,7 +1289,7 @@ export const Settings: React.FC = () => {
                   className="flex items-center gap-2"
                   title="时间流展示最近多少天的内容（1~30，默认 7）"
                 >
-                  <span className="text-gray-500">保留天数</span>
+                  <span className="text-app-text-4">保留天数</span>
                   <InputNumber
                     size="small"
                     min={1}
@@ -1199,7 +1305,7 @@ export const Settings: React.FC = () => {
               name="imageSearch"
               titleIcon={<SearchOutlined />}
             >
-              <p className="text-sm text-gray-500 mb-3">
+              <p className="text-sm text-app-text-4 mb-3">
                 搜索引擎：<strong>Google Lens</strong>
                 （右键图片 →「以图搜图」；本地图会先上传取公开地址再打开结果）
               </p>
@@ -1217,7 +1323,7 @@ export const Settings: React.FC = () => {
                 >
                   去除右键菜单
                 </Button>
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   在资源管理器里右键图片文件，添加「用 P-Spider
                   以图搜图」（Win11
                   在「显示更多选项」里）；点「去除」后今后启动**不再自动注册**，需手动再开
@@ -1258,7 +1364,9 @@ export const Settings: React.FC = () => {
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <span className="shrink-0 text-sm text-gray-500">代理地址</span>
+                <span className="shrink-0 text-sm text-app-text-4">
+                  代理地址
+                </span>
                 <Input
                   style={{ maxWidth: 380 }}
                   value={proxyUrlDraft}
@@ -1278,14 +1386,14 @@ export const Settings: React.FC = () => {
                   }}
                 />
               </div>
-              <div className="mt-4 border-t border-gray-200 pt-3">
+              <div className="mt-4 border-t border-app-border-2 pt-3">
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-medium text-gray-700">
+                  <span className="font-medium text-app-text-2">
                     内置代理（Clash 订阅）
                   </span>
                   {clashCoreInstalled ? (
                     <>
-                      <span className="text-xs text-gray-400">
+                      <span className="text-xs text-app-text-5">
                         内核 {clashCoreVersion} 已就绪
                       </span>
                       <Button
@@ -1298,7 +1406,9 @@ export const Settings: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <span className="text-xs text-gray-400">内核未安装</span>
+                      <span className="text-xs text-app-text-5">
+                        内核未安装
+                      </span>
                       <Button
                         size="small"
                         type="primary"
@@ -1308,7 +1418,7 @@ export const Settings: React.FC = () => {
                         安装内核
                       </Button>
                       {clashInstalling && clashInstallPct >= 0 && (
-                        <span className="text-xs text-gray-400">
+                        <span className="text-xs text-app-text-5">
                           {clashInstallPct}%
                         </span>
                       )}
@@ -1316,7 +1426,7 @@ export const Settings: React.FC = () => {
                   )}
                 </div>
                 <div className="mb-2 flex items-center gap-2">
-                  <span className="shrink-0 text-sm text-gray-500">
+                  <span className="shrink-0 text-sm text-app-text-4">
                     订阅链接
                   </span>
                   <Input
@@ -1342,7 +1452,7 @@ export const Settings: React.FC = () => {
                     />
                   </label>
                   <label className="flex items-center gap-2">
-                    <span className="text-gray-500">本地端口</span>
+                    <span className="text-app-text-4">本地端口</span>
                     <InputNumber
                       size="small"
                       min={1024}
@@ -1361,13 +1471,13 @@ export const Settings: React.FC = () => {
                   >
                     刷新订阅
                   </Button>
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     {clashRunning ? '运行中' : '未运行'}
                   </span>
                 </div>
                 {clashRunning && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                    <span className="shrink-0 text-gray-500">节点</span>
+                    <span className="shrink-0 text-app-text-4">节点</span>
                     <Select
                       size="small"
                       style={{ minWidth: 320 }}
@@ -1395,14 +1505,14 @@ export const Settings: React.FC = () => {
                     >
                       刷新节点 / 测速
                     </Button>
-                    <span className="text-xs text-gray-400">
+                    <span className="text-xs text-app-text-5">
                       AUTO = 自动测速选最快并自动切换；选具体节点则固定用它
                     </span>
                   </div>
                 )}
                 {clashTraffic && clashTraffic.total > 0 && (
                   <div className="mt-2">
-                    <div className="mb-1 text-xs text-gray-500">
+                    <div className="mb-1 text-xs text-app-text-4">
                       订阅流量：已用{' '}
                       {formatBytes(clashTraffic.upload + clashTraffic.download)}{' '}
                       / {formatBytes(clashTraffic.total)}，剩余{' '}
@@ -1441,7 +1551,7 @@ export const Settings: React.FC = () => {
                     />
                   </div>
                 )}
-                <div className="mt-1 text-xs text-gray-400">
+                <div className="mt-1 text-xs text-app-text-5">
                   {!clashCoreInstalled
                     ? '先点「安装内核」下载核心（约 30MB，不随安装包分发），再填订阅链接、打开「启用」。'
                     : builtinCfg.enable === true
@@ -1451,6 +1561,18 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section title="应用" name="app">
+              <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-app-text-4">界面主题</span>
+                <Radio.Group
+                  size="small"
+                  value={normalizeThemePreference(appCfg.theme)}
+                  onChange={(e) => updateOne('app', 'theme', e.target.value)}
+                  options={THEME_OPTIONS}
+                />
+                <span className="text-xs text-app-text-5">
+                  浅色 / 深色立即生效；跟随主题会随系统深色模式自动切换
+                </span>
+              </div>
               <div className="mb-3 flex items-center gap-2 text-sm">
                 <span>超级旁观者模式</span>
                 <Switch
@@ -1458,12 +1580,12 @@ export const Settings: React.FC = () => {
                   checked={appCfg.spectator === true}
                   onChange={(v) => updateOne('app', 'spectator', v)}
                 />
-                <span className="text-xs text-gray-400">
+                <span className="text-xs text-app-text-5">
                   开启后不自动下载（订阅/追新只更新列表与时间流），主色变粉提醒
                 </span>
               </div>
               <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-gray-500">关闭窗口时</span>
+                <span className="text-app-text-4">关闭窗口时</span>
                 <Radio.Group
                   size="small"
                   value={appCfg.closeAction}
@@ -1552,7 +1674,7 @@ export const Settings: React.FC = () => {
                       完成登录
                     </Button>
                   </div>
-                  <p className="mt-1 text-xs text-gray-400">
+                  <p className="mt-1 text-xs text-app-text-5">
                     点「打开 pixiv 登录页」→
                     在浏览器里登录（验证码/两步验证都在浏览器完成）。
                     <b>登录完成后一般会自动回到 P-Spider 并完成登录</b>
@@ -1584,13 +1706,13 @@ export const Settings: React.FC = () => {
                     清除登录
                   </Button>
                   {pixivCfg.userId ? (
-                    <span className="flex items-center gap-1 text-sm text-gray-500">
+                    <span className="flex items-center gap-1 text-sm text-app-text-4">
                       <Avatar size={20} src={pixivSelfAvatar} />
                       已登录：{pixivCfg.userName}（@{pixivCfg.userAccount} · ID{' '}
                       {pixivCfg.userId}）
                     </span>
                   ) : (
-                    <span className="text-sm text-gray-400">未登录</span>
+                    <span className="text-sm text-app-text-5">未登录</span>
                   )}
                 </div>
               </div>
@@ -1602,7 +1724,7 @@ export const Settings: React.FC = () => {
                   checked={figmemo.featureEnabled}
                   onChange={(v) => figmemo.setFeatureEnabled(v)}
                 />
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   开启后左侧显示「fig-memo」选项卡
                 </span>
               </div>
@@ -1638,16 +1760,16 @@ export const Settings: React.FC = () => {
                 >
                   刷新
                 </Button>
-                <span className="text-sm text-gray-500">
+                <span className="text-sm text-app-text-4">
                   {figmemoStatusText}
                 </span>
               </div>
               <div className="mt-3">
-                <div className="text-sm text-gray-500 mb-1">
+                <div className="text-sm text-app-text-4 mb-1">
                   分类订阅（开关 = 接收该类新文章；「建库」只建已开启的分类）
                 </div>
                 {figmemoCategories.length === 0 ? (
-                  <p className="text-xs text-gray-300">读取分类中…</p>
+                  <p className="text-xs text-app-text-6">读取分类中…</p>
                 ) : (
                   <ul className="space-y-1">
                     {figmemoCategories.map((c) => (
@@ -1663,7 +1785,7 @@ export const Settings: React.FC = () => {
                           }
                         />
                         <span>{c.name}</span>
-                        <span className="text-xs text-gray-400">
+                        <span className="text-xs text-app-text-5">
                           （{c.count} 篇）
                         </span>
                       </li>
@@ -1671,13 +1793,13 @@ export const Settings: React.FC = () => {
                   </ul>
                 )}
               </div>
-              <p className="text-sm text-gray-400 mt-2">
+              <p className="text-sm text-app-text-5 mt-2">
                 个人自用：订阅 fig-memo（fig-memo-r18.site）。开启分类后每 24
                 小时自动检查新文章；「刷新」立即检查；「建库」按已开启分类+年份范围下载现存文章（⚠️
                 量大）。标签（分类/厂商/年份/姿势·发型·体型）由站点数据**自动生成**，覆盖全部文章（含未下载），打开
                 fig-memo 选项卡时即会刷新。
               </p>
-              <div className="mt-3 pt-3 border-t-[1px] border-gray-100">
+              <div className="mt-3 pt-3 border-t-[1px] border-app-border-1">
                 <Button
                   loading={rebuildingTags}
                   onClick={() => {
@@ -1707,7 +1829,7 @@ export const Settings: React.FC = () => {
                 >
                   重建标签树
                 </Button>
-                <span className="ml-2 text-sm text-gray-400">
+                <span className="ml-2 text-sm text-app-text-5">
                   升级/标签错乱时可用（重算自动标签、清理冗余）
                 </span>
               </div>
@@ -1755,7 +1877,7 @@ export const Settings: React.FC = () => {
                   )}
                 </div>
                 {modelDownloading && modelDl && (
-                  <div className="text-xs text-gray-500">
+                  <div className="text-xs text-app-text-4">
                     <Progress
                       percent={
                         modelDl.total
@@ -1772,7 +1894,9 @@ export const Settings: React.FC = () => {
                   </div>
                 )}
                 <div className="flex items-center gap-2 text-sm">
-                  <span className="w-24 shrink-0 text-gray-500">模型目录</span>
+                  <span className="w-24 shrink-0 text-app-text-4">
+                    模型目录
+                  </span>
                   <Input
                     value={visionCfg.modelDir || ''}
                     onChange={(e) =>
@@ -1784,7 +1908,7 @@ export const Settings: React.FC = () => {
                 {(visionCfg.engine || 'builtin') === 'external' && (
                   <>
                     <div className="flex items-center gap-2 text-sm">
-                      <span className="w-24 shrink-0 text-gray-500">
+                      <span className="w-24 shrink-0 text-app-text-4">
                         Python
                       </span>
                       <Input
@@ -1796,7 +1920,9 @@ export const Settings: React.FC = () => {
                       />
                     </div>
                     <div className="flex items-center gap-2 flex-wrap text-sm">
-                      <span className="w-24 shrink-0 text-gray-500">脚本</span>
+                      <span className="w-24 shrink-0 text-app-text-4">
+                        脚本
+                      </span>
                       <Input
                         value={visionCfg.scriptPath || ''}
                         onChange={(e) =>
@@ -1809,7 +1935,7 @@ export const Settings: React.FC = () => {
                       </Button>
                     </div>
                     {extSetup && (
-                      <div className="text-xs text-gray-500">
+                      <div className="text-xs text-app-text-4">
                         <Progress
                           percent={
                             extSetup.total
@@ -1824,7 +1950,7 @@ export const Settings: React.FC = () => {
                       </div>
                     )}
                     <div className="flex items-center gap-2 text-sm">
-                      <span className="w-24 shrink-0 text-gray-500">
+                      <span className="w-24 shrink-0 text-app-text-4">
                         CUDA 库目录
                       </span>
                       <Input
@@ -1835,7 +1961,7 @@ export const Settings: React.FC = () => {
                         placeholder="ComfyUI torch\lib（可空，空则用 CPU）"
                       />
                     </div>
-                    <p className="text-xs text-gray-400">
+                    <p className="text-xs text-app-text-5">
                       一键安装：写脚本 → 建 venv → pip 装
                       onnxruntime-gpu（需网络/代理）。无 CUDA 时自动回退 CPU。
                     </p>
@@ -1855,17 +1981,17 @@ export const Settings: React.FC = () => {
                       { label: '全量', value: 'all' },
                     ]}
                   />
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     设置调大后，已识别的文章会按新取图数重跑
                   </span>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-sm">
                   <Button onClick={onReleaseVision}>释放模型 / 停止进程</Button>
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     内置模型空闲 5 分钟自动卸载；不点识别不占 CPU
                   </span>
                 </div>
-                <p className="text-xs text-gray-400">
+                <p className="text-xs text-app-text-5">
                   内置引擎无需 Python，模型按需下载（hf-mirror）。fig-memo
                   列表右下角 ⚡ 识别、⚙ 视觉标签筛选。
                 </p>
@@ -1873,7 +1999,7 @@ export const Settings: React.FC = () => {
             </Section>
             <Section title="存储清理" name="storage">
               <div className="space-y-2">
-                <div className="text-sm text-gray-500">
+                <div className="text-sm text-app-text-4">
                   缓存占用：
                   {formatStorage(
                     storageTotal(
@@ -1888,7 +2014,7 @@ export const Settings: React.FC = () => {
                   )}
                 </div>
                 {storageUsage && (
-                  <div className="text-xs text-gray-400">
+                  <div className="text-xs text-app-text-5">
                     日志 {formatStorage(storageUsage.logs)} · 缩略图{' '}
                     {formatStorage(storageUsage.thumb)} · WD14 临时图{' '}
                     {formatStorage(storageUsage.wd14)} · 旧备份{' '}
@@ -1905,7 +2031,7 @@ export const Settings: React.FC = () => {
                   </Button>
                   <Button onClick={refreshStorageUsage}>刷新占用</Button>
                 </div>
-                <p className="text-xs text-gray-400">
+                <p className="text-xs text-app-text-5">
                   清理：日志、缩略图缓存、WD14
                   临时图、图片切割临时、旧备份文件（.bak-*/
                   .pre-import）。不影响已下载数据。
@@ -1919,7 +2045,7 @@ export const Settings: React.FC = () => {
                   checked={moeyo.featureEnabled}
                   onChange={(v) => moeyo.setFeatureEnabled(v)}
                 />
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   开启后左侧显示「moeyo」选项卡
                 </span>
               </div>
@@ -1957,14 +2083,16 @@ export const Settings: React.FC = () => {
                 >
                   刷新
                 </Button>
-                <span className="text-sm text-gray-500">{moeyoStatusText}</span>
+                <span className="text-sm text-app-text-4">
+                  {moeyoStatusText}
+                </span>
               </div>
               <div className="mt-3">
-                <div className="text-sm text-gray-500 mb-1">
+                <div className="text-sm text-app-text-4 mb-1">
                   分类订阅（开关 = 接收该类新文章；「建库」只建已开启的分类）
                 </div>
                 {moeyoCategories.length === 0 ? (
-                  <p className="text-xs text-gray-300">读取分类中…</p>
+                  <p className="text-xs text-app-text-6">读取分类中…</p>
                 ) : (
                   <ul className="space-y-1">
                     {moeyoCategories.map((c) => (
@@ -1980,7 +2108,7 @@ export const Settings: React.FC = () => {
                           }
                         />
                         <span>{c.name}</span>
-                        <span className="text-xs text-gray-400">
+                        <span className="text-xs text-app-text-5">
                           （{c.count} 篇）
                         </span>
                       </li>
@@ -1989,12 +2117,12 @@ export const Settings: React.FC = () => {
                 )}
               </div>
               <div className="mt-3">
-                <div className="text-sm text-gray-500 mb-1">
+                <div className="text-sm text-app-text-4 mb-1">
                   进「时间流」的分类（不勾选的分类不会作为新记事出现在时间流；全部不勾
                   = 都不进）
                 </div>
                 {moeyoCategories.length === 0 ? (
-                  <p className="text-xs text-gray-300">读取分类中…</p>
+                  <p className="text-xs text-app-text-6">读取分类中…</p>
                 ) : (
                   <Checkbox.Group
                     options={moeyoCategories.map((c) => ({
@@ -2012,7 +2140,7 @@ export const Settings: React.FC = () => {
                   />
                 )}
               </div>
-              <p className="text-sm text-gray-400 mt-2">
+              <p className="text-sm text-app-text-5 mt-2">
                 订阅 moeyo（moeyo.com）。开启分类后每 24
                 小时自动检查新文章；「刷新」立即检查；「建库」按已开启分类下载现存文章（⚠️
                 量大）。标签（分类/厂商/年份）由站点数据**自动生成**，覆盖全部文章（含未下载）。
@@ -2025,12 +2153,12 @@ export const Settings: React.FC = () => {
                   checked={intel.featureEnabled}
                   onChange={(v) => intel.setFeatureEnabled(v)}
                 />
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   开启后左侧显示「hpoi」选项卡，时间流纳入 hpoi 情报
                 </span>
               </div>
               <div>
-                <div className="text-sm text-gray-500 mb-1">
+                <div className="text-sm text-app-text-4 mb-1">
                   进「时间流」的分类（可多选；**都不勾 = 时间流不显示 hpoi**）
                 </div>
                 <Checkbox.Group
@@ -2051,11 +2179,11 @@ export const Settings: React.FC = () => {
                   checked={intel.favoritesOnly}
                   onChange={(v) => intel.setFavoritesOnly(v)}
                 />
-                <span className="text-sm text-gray-400">
+                <span className="text-sm text-app-text-5">
                   时间流只显示「已收藏」词条、或其关联的厂商/作品/角色等有新情报的条目
                 </span>
               </div>
-              <div className="mt-4 pt-3 border-t-[1px] border-gray-100">
+              <div className="mt-4 pt-3 border-t-[1px] border-app-border-1">
                 <div className="font-medium mb-2">
                   hpoi 登录（访问 R18 / 收藏等）
                 </div>
@@ -2108,7 +2236,7 @@ export const Settings: React.FC = () => {
                   </div>
                 )}
               </div>
-              <div className="mt-4 pt-3 border-t-[1px] border-gray-100">
+              <div className="mt-4 pt-3 border-t-[1px] border-app-border-1">
                 <div className="flex items-center gap-2 mb-2">
                   <span className="font-medium">离线索引（搜索加速）</span>
                   {hpoiIndexMeta ? (
@@ -2122,7 +2250,7 @@ export const Settings: React.FC = () => {
                       {(hpoiIndexMeta.counts.charactar || 0).toLocaleString()}
                     </span>
                   ) : (
-                    <span className="text-sm text-gray-400">
+                    <span className="text-sm text-app-text-5">
                       未安装（搜索走在线，较慢且可能被限流）
                     </span>
                   )}
@@ -2147,12 +2275,12 @@ export const Settings: React.FC = () => {
                   >
                     更新词条库（增量）
                   </Button>
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-app-text-5">
                     索引包（.zip）见 GitHub Release 的「hpoi 种子」可选附件
                   </span>
                 </div>
               </div>
-              <p className="text-sm text-gray-400 mt-2">
+              <p className="text-sm text-app-text-5 mt-2">
                 hpoi（www.hpoi.net）「最新情报」只读流：制作决定 / 官图更新 /
                 预定 / 出荷 / 延期 / 再版。⚠️ 官方 robots.txt 禁抓 /api/，已限速
                 + 缓存，请勿高频。

@@ -19,14 +19,14 @@ const CoverIcon: React.FC<{
         src={src}
         alt=""
         style={{ width: size, height: size }}
-        className="shrink-0 rounded object-cover bg-gray-50"
+        className="shrink-0 rounded object-cover bg-app-surface-2"
       />
     );
   }
   return (
     <span
       style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}
-      className="shrink-0 inline-flex items-center justify-center rounded bg-gray-100 text-gray-400 leading-none"
+      className="shrink-0 inline-flex items-center justify-center rounded bg-app-surface-2 text-app-text-5 leading-none"
     >
       {name.slice(0, 1)}
     </span>
@@ -77,21 +77,21 @@ export const MakerPicker: React.FC<{
   const rowCls = (active: boolean) =>
     `flex w-full items-center gap-2 rounded px-1.5 py-1 text-sm text-left transition-colors ${
       active
-        ? 'bg-gray-100 font-medium text-ant-color-primary'
-        : 'text-gray-700 hover:bg-gray-100'
+        ? 'bg-app-surface-2 font-medium text-ant-color-primary'
+        : 'text-app-text-2 hover:bg-app-hover'
     }`;
 
   const sortBtnCls = (active: boolean) =>
     `rounded px-1.5 py-0.5 text-xs transition-colors ${
       active
-        ? 'bg-gray-100 font-medium text-ant-color-primary'
-        : 'text-gray-400 hover:bg-gray-100'
+        ? 'bg-app-surface-2 font-medium text-ant-color-primary'
+        : 'text-app-text-5 hover:bg-app-hover'
     }`;
 
   const panel = (
     <div className="w-64">
       <div className="flex items-center gap-1 pb-2">
-        <span className="mr-auto text-xs text-gray-400">
+        <span className="mr-auto text-xs text-app-text-5">
           共 {options.length} 个
         </span>
         <button
@@ -112,7 +112,7 @@ export const MakerPicker: React.FC<{
       <Input
         size="small"
         allowClear
-        prefix={<SearchOutlined className="text-gray-300" />}
+        prefix={<SearchOutlined className="text-app-text-6" />}
         value={kw}
         onChange={(e) => setKw(e.target.value)}
         placeholder="搜索"
@@ -139,11 +139,11 @@ export const MakerPicker: React.FC<{
               <MakerLogo name={o.name} size={20} />
             )}
             <span className="min-w-0 flex-1 truncate text-left">{o.name}</span>
-            <span className="text-xs text-gray-400">{o.count}</span>
+            <span className="text-xs text-app-text-5">{o.count}</span>
           </button>
         ))}
         {list.length === 0 && (
-          <div className="px-2 py-6 text-center text-xs text-gray-400">
+          <div className="px-2 py-6 text-center text-xs text-app-text-5">
             无匹配
           </div>
         )}
@@ -164,7 +164,7 @@ export const MakerPicker: React.FC<{
     >
       <button
         type="button"
-        className="flex h-8 items-center gap-2 rounded-md border border-gray-200 bg-white px-3 text-sm hover:border-gray-300"
+        className="flex h-8 items-center gap-2 rounded-md border border-app-border-2 bg-app-surface px-3 text-sm hover:border-app-border-3"
       >
         {current ? (
           current.cover ? (
@@ -176,7 +176,7 @@ export const MakerPicker: React.FC<{
         <span className="max-w-[8rem] truncate">
           {current ? current.name : `${label}全部`}
         </span>
-        <DownOutlined className="text-[10px] text-gray-400" />
+        <DownOutlined className="text-[10px] text-app-text-5" />
       </button>
     </Popover>
   );

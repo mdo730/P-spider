@@ -81,6 +81,11 @@ export interface HpoiIntelPage {
   items: HpoiIntel[];
   /** 下一页游标（`lastTime`），无更多时为空 */
   lastTime?: string;
+  /**
+   * 该页最后一条的精确时间（毫秒，取自 `actionLastId` 游标）。
+   * HPOI 不提供逐条时间，同页条目共用这个上界——但比「N小时前」文案推算准得多。
+   */
+  pageTime?: number;
 }
 
 /** 词条详情（详情页 JSON-LD + 图集解析结果） */
@@ -291,7 +296,14 @@ export async function fetchIntelFeed(
   }
 
   const lastTime = html.match(/id="actionLastId\d+"[^>]*value="(\d+)"/)?.[1];
-  return { items, lastTime };
+  const pageTimeMs = lastTime ? Number(lastTime) : NaN;
+  return {
+    items,
+    lastTime,
+    // 该页最后一条的精确入库时间（毫秒）。HPOI 只给相对文案（整页可能都是「4小时前」），
+    // 用游标替代相对文案推算，避免同页条目全部落在同一「伪时间」上。
+    pageTime: Number.isFinite(pageTimeMs) ? pageTimeMs : undefined,
+  };
 }
 
 // ---------------- 词条详情（JSON-LD Product + 图集） ----------------
@@ -1057,7 +1069,9 @@ let intelCache: {
   full?: boolean;
 } | null = null;
 /** 当前情报缓存版本（改过 feed 解析/时间解析就 +1） */
-const INTEL_CACHE_V = 3;
+// v4：时间改用页面游标（actionLastId），v3 及以前的相对文案推算会把同批条目
+// 压到同一毫秒，必须重建缓存才能得到正确时间分布。
+const INTEL_CACHE_V = 4;
 let intelCacheLoaded = false;
 /** 回溯/刷新进行中的单例（并发调用共享同一次，避免重复从头跑、消息叠加） */
 let intelRefreshInflight: Promise<HpoiIntelNote[]> | null = null;
@@ -1182,6 +1196,7 @@ async function refreshHpoiIntelInternal(
           if (aborted) return;
           let items: HpoiIntel[] = [];
           let next: string | undefined;
+          let pageTime: number | undefined;
           try {
             const r = await fetchIntelFeed({
               categoryId: cid,
@@ -1190,6 +1205,7 @@ async function refreshHpoiIntelInternal(
             });
             items = r.items;
             next = r.lastTime;
+            pageTime = r.pageTime;
           } catch {
             if (full) fullOk = false;
             break;
@@ -1200,6 +1216,12 @@ async function refreshHpoiIntelInternal(
             page: page + 1,
             total: byId.size,
           });
+          // 时间约束：本页最后一条的精确游标是下界，请求本页时用的游标（上一页
+          // 最后一条）是上界。相对文案（「4小时前」）只有小时级精度，但它是
+          // 逐条的；把文案换算结果夹进 [本页游标, 上一页游标]，既能保留条目
+          // 之间的先后差别，又不会像纯相对推算那样回退到「现在」。
+          const lowerMs = pageTime;
+          const upperMs = lastTime ? Number(lastTime) : Date.now();
           // 情报流每页会混有很旧的条目，不能用「有一条超范围就停」，
           // 要整页都在日期范围外才停，否则会漏掉后面页里的近期事件。
           let allOld = true;
@@ -1210,9 +1232,13 @@ async function refreshHpoiIntelInternal(
             if (!(t < cutoff)) allOld = false;
             if (t < cutoff) continue;
             if (byId.has(it.itemId)) continue;
+            let stamp = t;
+            if (Number.isFinite(lowerMs))
+              stamp = Math.max(stamp, lowerMs as number);
+            if (Number.isFinite(upperMs)) stamp = Math.min(stamp, upperMs);
             byId.set(it.itemId, {
               postId: String(it.itemId),
-              date: iso,
+              date: new Date(stamp).toISOString(),
               title: it.title || it.shortName,
               link: it.url,
               coverUrl: hpoiCoverUrl(it.cover, 's'),

@@ -724,7 +724,7 @@ export const MoeyoPage: React.FC = () => {
             下一篇
           </Button>
           {navIndex >= 0 && (
-            <span className="text-sm text-gray-400">
+            <span className="text-sm text-app-text-5">
               {navIndex + 1} / {navList.length}
             </span>
           )}
@@ -758,11 +758,11 @@ export const MoeyoPage: React.FC = () => {
           )}
         </div>
         <div className="flex-1 overflow-y-auto pb-10" ref={detailScrollRef}>
-          <article className="select-text bg-white rounded-md border-[1px] border-gray-200 max-w-4xl mx-auto p-6">
+          <article className="select-text bg-app-surface rounded-md border-[1px] border-app-border-2 max-w-4xl mx-auto p-6">
             <h1 className="text-2xl font-bold leading-snug">
               {selected.title}
             </h1>
-            <div className="text-sm text-gray-400 mt-2 flex items-center flex-wrap gap-2">
+            <div className="text-sm text-app-text-5 mt-2 flex items-center flex-wrap gap-2">
               <span>{dayjs(selected.date).format('YYYY-MM-DD HH:mm')}</span>
               {selected.categories.map((c) => (
                 <Tag key={c.id}>{c.name}</Tag>
@@ -772,7 +772,7 @@ export const MoeyoPage: React.FC = () => {
                 张图 · {selected.exists ? '已下载' : '未下载'}
               </span>
             </div>
-            <hr className="my-4 border-gray-100" />
+            <hr className="my-4 border-app-border-1" />
 
             {detailLoading ? (
               <div className="flex justify-center py-16">
@@ -801,7 +801,7 @@ export const MoeyoPage: React.FC = () => {
                             trigger={['contextMenu']}
                             menu={local ? localImageMenu(local) : imageMenu(m)}
                           >
-                            <li className="lib-card-cv relative aspect-square bg-white rounded-md overflow-hidden border-[1px] border-gray-100 group">
+                            <li className="lib-card-cv relative aspect-square bg-app-surface rounded-md overflow-hidden border-[1px] border-app-border-1 group">
                               {local ? (
                                 <LocalThumb
                                   filePath={local.path}
@@ -900,7 +900,7 @@ export const MoeyoPage: React.FC = () => {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <Menu
-              className="min-w-[10rem] rounded-md border-[1px] border-gray-200 shadow-lg"
+              className="min-w-[10rem] rounded-md border-[1px] border-app-border-2 shadow-lg"
               items={[
                 ...imageMenuItems({ remoteUrl: bodyImgMenu.url, postUrl }),
                 {
@@ -940,10 +940,10 @@ export const MoeyoPage: React.FC = () => {
               onClick={() =>
                 useMoeyoFavoritesStore.getState().toggle(selected.postId)
               }
-              className={`group flex h-12 w-12 items-center justify-center rounded-full shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
+              className={`group flex h-12 w-12 items-center justify-center rounded-full shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95 ${
                 selectedIsFav
                   ? 'bg-gradient-to-br from-pink-400 to-rose-500 text-white'
-                  : 'bg-white text-gray-500 hover:text-rose-500'
+                  : 'bg-app-surface text-app-text-4 hover:text-rose-500'
               }`}
             >
               {selectedIsFav ? (
@@ -961,7 +961,7 @@ export const MoeyoPage: React.FC = () => {
                 type="button"
                 title="返回列表"
                 onClick={backToList}
-                className="group flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95"
+                className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-4 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95"
               >
                 <ArrowLeftOutlined className="text-lg" />
               </button>
@@ -972,7 +972,7 @@ export const MoeyoPage: React.FC = () => {
               title="保存该文章"
               disabled={saving}
               onClick={savePost}
-              className="group flex h-11 w-11 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95 disabled:opacity-60"
+              className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-4 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:text-ant-color-primary hover:shadow-xl active:scale-95 disabled:opacity-60"
             >
               {saving ? (
                 <LoadingOutlined className="text-lg" />
@@ -990,7 +990,7 @@ export const MoeyoPage: React.FC = () => {
                     .getState()
                     .openArticle('intel', String(selectedHpoiItemId))
                 }
-                className="group flex h-11 w-11 items-center justify-center rounded-full bg-white shadow-lg ring-1 ring-black/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95"
+                className="group flex h-11 w-11 items-center justify-center rounded-full bg-app-surface shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 ease-out hover:scale-110 hover:shadow-xl active:scale-95"
               >
                 <img
                   src={hpoiIcon as string}
@@ -1056,7 +1056,9 @@ export const MoeyoPage: React.FC = () => {
               placeholder="搜索标题"
               className="w-52"
             />
-            <span className="text-sm text-gray-400">{filtered.length} 篇</span>
+            <span className="text-sm text-app-text-5">
+              {filtered.length} 篇
+            </span>
             <Select
               size="small"
               value={sort}
@@ -1116,10 +1118,10 @@ export const MoeyoPage: React.FC = () => {
                       menu={menu}
                     >
                       <li
-                        className="lib-card-cv bg-white rounded-md border-[1px] border-gray-100 overflow-hidden group cursor-pointer"
+                        className="lib-card-cv bg-app-surface rounded-md border-[1px] border-app-border-1 overflow-hidden group cursor-pointer"
                         onClick={() => openPost(item, filtered)}
                       >
-                        <div className="relative h-[9rem] bg-gray-100">
+                        <div className="relative h-[9rem] bg-app-surface-2">
                           {item.coverPath ? (
                             <LocalThumb
                               filePath={item.coverPath}
@@ -1140,7 +1142,7 @@ export const MoeyoPage: React.FC = () => {
                               className="w-full h-full object-cover transition-transform group-hover:scale-105"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-gray-400 text-sm">
+                            <div className="w-full h-full flex items-center justify-center text-app-text-5 text-sm">
                               无封面
                             </div>
                           )}
@@ -1170,7 +1172,7 @@ export const MoeyoPage: React.FC = () => {
                           >
                             {item.title}
                           </p>
-                          <div className="text-xs text-gray-400 mt-1 flex items-center gap-1 flex-wrap">
+                          <div className="text-xs text-app-text-5 mt-1 flex items-center gap-1 flex-wrap">
                             <span>{dayjs(item.date).format('YYYY-MM-DD')}</span>
                             {item.categories[0] && (
                               <Tag className="!m-0 !text-xs">

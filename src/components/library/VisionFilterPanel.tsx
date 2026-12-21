@@ -101,11 +101,11 @@ export const VisionFilterPanel: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed z-40 w-[19rem] rounded-md border border-gray-200 bg-white/95 shadow-2xl backdrop-blur"
+      className="fixed z-40 w-[19rem] rounded-md border border-app-border-2 bg-app-white/95 shadow-2xl backdrop-blur"
       style={{ left: pos.x, top: pos.y }}
     >
       <div
-        className="flex items-center gap-2 border-b border-gray-100 px-3 py-2 cursor-move select-none"
+        className="flex items-center gap-2 border-b border-app-border-1 px-3 py-2 cursor-move select-none"
         onMouseDown={onHeaderDown}
       >
         <span className="text-sm font-medium">视觉标签</span>
@@ -114,11 +114,13 @@ export const VisionFilterPanel: React.FC<Props> = ({
             {selected.length}
           </span>
         )}
-        {subtitle && <span className="text-xs text-gray-400">{subtitle}</span>}
+        {subtitle && (
+          <span className="text-xs text-app-text-5">{subtitle}</span>
+        )}
         <span className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            className="flex h-5 w-5 items-center justify-center text-gray-400 hover:text-gray-700"
+            className="flex h-5 w-5 items-center justify-center text-app-text-5 hover:text-app-text-2"
             title={collapsed ? '展开' : '折叠'}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={() => setCollapsed((v) => !v)}
@@ -127,7 +129,7 @@ export const VisionFilterPanel: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            className="flex h-5 w-5 items-center justify-center text-gray-400 hover:text-gray-700"
+            className="flex h-5 w-5 items-center justify-center text-app-text-5 hover:text-app-text-2"
             title="关闭"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={onClose}
@@ -156,14 +158,14 @@ export const VisionFilterPanel: React.FC<Props> = ({
             )}
           </div>
           {groups.length === 0 ? (
-            <div className="text-xs text-gray-400">
+            <div className="text-xs text-app-text-5">
               {emptyText || '还没有识别结果'}
             </div>
           ) : (
             <div className="space-y-1.5">
               {groups.map(([cat, tags]) => (
                 <div key={cat} className="flex items-start gap-2">
-                  <span className="w-10 shrink-0 pt-0.5 text-xs text-gray-400">
+                  <span className="w-10 shrink-0 pt-0.5 text-xs text-app-text-5">
                     {cat}
                   </span>
                   <div className="flex flex-wrap gap-1.5">

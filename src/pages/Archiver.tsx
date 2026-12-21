@@ -106,7 +106,7 @@ export const Archiver: React.FC = () => {
               <ArchiverDownloadController />
               <section
                 aria-label="创作者信息"
-                className="bg-white border-[1px] border-gray-300 rounded-md mt-4"
+                className="bg-app-surface border-[1px] border-app-border-3 rounded-md mt-4"
               >
                 <a
                   title="跳转到创作者主页"

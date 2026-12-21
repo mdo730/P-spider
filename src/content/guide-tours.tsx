@@ -16,8 +16,8 @@ export interface GuideStep {
 
 const welcomeCard = (
   <div className="flex h-full flex-col items-center justify-center text-center">
-    <div className="text-lg font-bold text-gray-800">P-Spider</div>
-    <div className="mt-2 max-w-[340px] text-xs leading-relaxed text-gray-500">
+    <div className="text-lg font-bold text-app-text-1">P-Spider</div>
+    <div className="mt-2 max-w-[340px] text-xs leading-relaxed text-app-text-4">
       X / Pawchive / pixiv 媒体下载器 · 订阅作者自动追新 · 时间流汇总 ·
       本地图库管理
     </div>
@@ -103,7 +103,7 @@ const startTour: GuideStep[] = [
         highlight="sidebar"
         content={
           <MockCard title="内容区">
-            <div className="text-[11px] leading-relaxed text-gray-400">
+            <div className="text-[11px] leading-relaxed text-app-text-5">
               这里是各页面的内容，随左侧栏切换。
             </div>
           </MockCard>
@@ -120,7 +120,7 @@ const startTour: GuideStep[] = [
         highlight="account"
         content={
           <MockCard title="内容区">
-            <div className="text-[11px] leading-relaxed text-gray-400">
+            <div className="text-[11px] leading-relaxed text-app-text-5">
               登录后就能浏览、下载、订阅 X 内容。
             </div>
           </MockCard>
@@ -137,7 +137,7 @@ const startTour: GuideStep[] = [
         highlight="help"
         content={
           <MockCard title="使用指南">
-            <div className="text-[11px] leading-relaxed text-gray-400">
+            <div className="text-[11px] leading-relaxed text-app-text-5">
               点右上角「?」打开手册，按章节查看每个功能怎么用。
             </div>
           </MockCard>
@@ -202,7 +202,7 @@ const loginTour: GuideStep[] = [
         <img
           src={pixivR18Img}
           alt="pixiv「R-18 表示」设置"
-          className="max-h-[360px] w-auto max-w-full rounded-lg border border-gray-200"
+          className="max-h-[360px] w-auto max-w-full rounded-lg border border-app-border-2"
         />
       </div>
     ),
@@ -219,7 +219,7 @@ const XHomeMock: React.FC<{
   <div className="flex h-full flex-col gap-2">
     <div className="flex items-center gap-1.5">
       {spot(
-        <div className="flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-400">
+        <div className="flex-1 rounded border border-app-border-2 bg-app-surface px-2 py-1 text-[11px] text-app-text-5">
           用户名 / 主页链接 / 推文链接
         </div>,
         target === 'search',
@@ -228,15 +228,15 @@ const XHomeMock: React.FC<{
         加载
       </div>
     </div>
-    <div className="flex items-center gap-2 rounded border border-gray-200 bg-white px-2 py-1.5">
-      <div className="h-7 w-7 rounded-full bg-gray-200" />
-      <div className="text-[11px] text-gray-500">作者昵称 @name</div>
+    <div className="flex items-center gap-2 rounded border border-app-border-2 bg-app-surface px-2 py-1.5">
+      <div className="h-7 w-7 rounded-full bg-app-surface-3" />
+      <div className="text-[11px] text-app-text-4">作者昵称 @name</div>
     </div>
-    <div className="rounded border border-gray-200 bg-white p-2">
-      <div className="mb-1.5 text-[11px] font-medium text-gray-600">
+    <div className="rounded border border-app-border-2 bg-app-surface p-2">
+      <div className="mb-1.5 text-[11px] font-medium text-app-text-3">
         下载配置
       </div>
-      <div className="mb-2 flex flex-wrap gap-1.5 text-[10px] text-gray-400">
+      <div className="mb-2 flex flex-wrap gap-1.5 text-[10px] text-app-text-5">
         <span className="rounded border px-1.5 py-0.5">照片</span>
         <span className="rounded border px-1.5 py-0.5">视频</span>
         <span className="rounded border px-1.5 py-0.5">GIF</span>
@@ -259,7 +259,7 @@ const XHomeMock: React.FC<{
     </div>
     <div className="grid flex-1 grid-cols-6 gap-1 overflow-hidden">
       {Array.from({ length: 12 }).map((_, i) => (
-        <div key={i} className="rounded bg-gray-200/70" />
+        <div key={i} className="rounded bg-app-surface-3" />
       ))}
     </div>
   </div>
@@ -271,7 +271,7 @@ const SubscriptionMock: React.FC<{ target?: 'list' | 'refresh' }> = ({
 }) => (
   <div className="flex h-full flex-col gap-2">
     <div className="flex items-center justify-between">
-      <div className="text-[11px] font-medium text-gray-600">订阅列表</div>
+      <div className="text-[11px] font-medium text-app-text-3">订阅列表</div>
       {spot(
         <div className="rounded bg-ant-color-primary px-2 py-1 text-[11px] text-white">
           一键刷新
@@ -285,11 +285,11 @@ const SubscriptionMock: React.FC<{ target?: 'list' | 'refresh' }> = ({
           {['@作者A', '@作者B', '@作者C', '@作者D'].map((r) => (
             <div
               key={r}
-              className="flex items-center gap-2 rounded border border-gray-200 bg-white px-2 py-1.5"
+              className="flex items-center gap-2 rounded border border-app-border-2 bg-app-surface px-2 py-1.5"
             >
-              <div className="h-6 w-6 rounded-full bg-gray-200" />
-              <div className="text-[11px] text-gray-500">{r}</div>
-              <div className="ml-auto rounded border px-1.5 py-0.5 text-[10px] text-gray-400">
+              <div className="h-6 w-6 rounded-full bg-app-surface-3" />
+              <div className="text-[11px] text-app-text-4">{r}</div>
+              <div className="ml-auto rounded border px-1.5 py-0.5 text-[10px] text-app-text-5">
                 开启
               </div>
             </div>
@@ -365,33 +365,33 @@ const TimelineMock: React.FC<{ target?: 'filter' | 'refresh' }> = ({
     {[0, 1, 2].map((i) => (
       <div
         key={i}
-        className="flex gap-2 rounded border border-gray-200 bg-white p-2"
+        className="flex gap-2 rounded border border-app-border-2 bg-app-surface p-2"
       >
-        <div className="h-7 w-7 shrink-0 rounded-full bg-gray-200" />
+        <div className="h-7 w-7 shrink-0 rounded-full bg-app-surface-3" />
         <div className="min-w-0 flex-1">
-          <div className="mb-1 h-2 w-24 rounded bg-gray-200" />
-          <div className="mb-1.5 h-2 w-full rounded bg-gray-100" />
+          <div className="mb-1 h-2 w-24 rounded bg-app-surface-3" />
+          <div className="mb-1.5 h-2 w-full rounded bg-app-surface-2" />
           <div className="flex gap-1">
-            <div className="h-10 w-10 rounded bg-gray-200/70" />
-            <div className="h-10 w-10 rounded bg-gray-200/70" />
+            <div className="h-10 w-10 rounded bg-app-surface-3" />
+            <div className="h-10 w-10 rounded bg-app-surface-3" />
           </div>
         </div>
       </div>
     ))}
     <div className="absolute bottom-1 right-1 flex flex-col items-center gap-1.5">
       {spot(
-        <div className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-[9px] text-gray-500">
+        <div className="flex h-7 w-7 items-center justify-center rounded-full border border-app-border-2 bg-app-surface text-[9px] text-app-text-4">
           标签
         </div>,
         target === 'filter',
       )}
       {spot(
-        <div className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-[9px] text-gray-500">
+        <div className="flex h-7 w-7 items-center justify-center rounded-full border border-app-border-2 bg-app-surface text-[9px] text-app-text-4">
           刷新
         </div>,
         target === 'refresh',
       )}
-      <div className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-[11px] text-gray-500">
+      <div className="flex h-7 w-7 items-center justify-center rounded-full border border-app-border-2 bg-app-surface text-[11px] text-app-text-4">
         ↑
       </div>
     </div>
@@ -405,19 +405,19 @@ const DownloadMgmtMock: React.FC = () => (
       <span className="rounded bg-ant-color-primary px-2 py-0.5 text-white">
         下载中
       </span>
-      <span className="rounded border px-2 py-0.5 text-gray-400">错误</span>
-      <span className="rounded border px-2 py-0.5 text-gray-400">已完成</span>
+      <span className="rounded border px-2 py-0.5 text-app-text-5">错误</span>
+      <span className="rounded border px-2 py-0.5 text-app-text-5">已完成</span>
     </div>
     <div className="space-y-1.5">
       {['file-001.jpg', 'file-002.mp4', 'file-003.png'].map((f) => (
         <div
           key={f}
-          className="flex items-center gap-2 rounded border border-gray-200 bg-white px-2 py-1.5"
+          className="flex items-center gap-2 rounded border border-app-border-2 bg-app-surface px-2 py-1.5"
         >
-          <div className="h-8 w-8 rounded bg-gray-200" />
+          <div className="h-8 w-8 rounded bg-app-surface-3" />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[11px] text-gray-600">{f}</div>
-            <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-gray-100">
+            <div className="truncate text-[11px] text-app-text-3">{f}</div>
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-app-surface-2">
               <div className="h-1.5 w-1/2 rounded bg-ant-color-primary" />
             </div>
           </div>
@@ -433,10 +433,10 @@ const ArticleGridMock: React.FC = () => (
     {Array.from({ length: 10 }).map((_, i) => (
       <div
         key={i}
-        className="overflow-hidden rounded border border-gray-200 bg-white"
+        className="overflow-hidden rounded border border-app-border-2 bg-app-surface"
       >
-        <div className="aspect-square bg-gray-200/70" />
-        <div className="truncate p-1 text-[9px] text-gray-500">文章标题…</div>
+        <div className="aspect-square bg-app-surface-3" />
+        <div className="truncate p-1 text-[9px] text-app-text-4">文章标题…</div>
       </div>
     ))}
   </div>
@@ -445,14 +445,14 @@ const ArticleGridMock: React.FC = () => (
 /** 假「文章详情」（右下角标签 / 收藏按钮） */
 const ArticleDetailMock: React.FC<{ target?: 'tags' }> = ({ target }) => (
   <div className="relative flex h-full gap-2">
-    <div className="h-full w-24 shrink-0 rounded bg-gray-200/70" />
+    <div className="h-full w-24 shrink-0 rounded bg-app-surface-3" />
     <div className="min-w-0 flex-1 space-y-1.5">
-      <div className="h-2.5 w-3/4 rounded bg-gray-200" />
-      <div className="h-2 w-full rounded bg-gray-100" />
-      <div className="h-2 w-5/6 rounded bg-gray-100" />
+      <div className="h-2.5 w-3/4 rounded bg-app-surface-3" />
+      <div className="h-2 w-full rounded bg-app-surface-2" />
+      <div className="h-2 w-5/6 rounded bg-app-surface-2" />
       <div className="grid grid-cols-3 gap-1 pt-1">
         {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="aspect-square rounded bg-gray-200/70" />
+          <div key={i} className="aspect-square rounded bg-app-surface-3" />
         ))}
       </div>
     </div>
@@ -463,7 +463,7 @@ const ArticleDetailMock: React.FC<{ target?: 'tags' }> = ({ target }) => (
         </div>,
         target === 'tags',
       )}
-      <div className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-[11px] text-rose-400">
+      <div className="flex h-7 w-7 items-center justify-center rounded-full border border-app-border-2 bg-app-surface text-[11px] text-rose-400">
         ♥
       </div>
     </div>
@@ -473,20 +473,22 @@ const ArticleDetailMock: React.FC<{ target?: 'tags' }> = ({ target }) => (
 /** 假「文章详情」右侧 hpoi 面板 + 同词条跳转按钮 */
 const MoeyoDetailMock: React.FC<{ target?: 'jump' }> = ({ target }) => (
   <div className="relative flex h-full gap-2">
-    <div className="h-full w-24 shrink-0 rounded bg-gray-200/70" />
+    <div className="h-full w-24 shrink-0 rounded bg-app-surface-3" />
     <div className="min-w-0 flex-1 space-y-1.5">
-      <div className="h-2.5 w-3/4 rounded bg-gray-200" />
-      <div className="h-2 w-full rounded bg-gray-100" />
+      <div className="h-2.5 w-3/4 rounded bg-app-surface-3" />
+      <div className="h-2 w-full rounded bg-app-surface-2" />
       <div className="grid grid-cols-3 gap-1 pt-1">
         {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="aspect-square rounded bg-gray-200/70" />
+          <div key={i} className="aspect-square rounded bg-app-surface-3" />
         ))}
       </div>
     </div>
-    <div className="absolute right-1 top-1 w-28 rounded border border-gray-200 bg-white p-1.5">
-      <div className="mb-1 text-[9px] font-medium text-gray-500">hpoi 关联</div>
-      <div className="mb-1 h-2 w-full rounded bg-gray-100" />
-      <div className="mb-1.5 h-2 w-3/4 rounded bg-gray-100" />
+    <div className="absolute right-1 top-1 w-28 rounded border border-app-border-2 bg-app-surface p-1.5">
+      <div className="mb-1 text-[9px] font-medium text-app-text-4">
+        hpoi 关联
+      </div>
+      <div className="mb-1 h-2 w-full rounded bg-app-surface-2" />
+      <div className="mb-1.5 h-2 w-3/4 rounded bg-app-surface-2" />
       {spot(
         <div className="rounded bg-ant-color-primary px-1.5 py-0.5 text-center text-[9px] text-white">
           在 fig-memo 查看
@@ -501,14 +503,14 @@ const MoeyoDetailMock: React.FC<{ target?: 'jump' }> = ({ target }) => (
 const FigmemoWithTreeMock: React.FC<{ target?: 'tree' }> = ({ target }) => (
   <div className="flex h-full gap-2">
     {spot(
-      <div className="w-24 shrink-0 space-y-1 rounded border border-gray-200 bg-white p-1.5">
+      <div className="w-24 shrink-0 space-y-1 rounded border border-app-border-2 bg-app-surface p-1.5">
         <div className="rounded bg-ant-color-primary px-1.5 py-0.5 text-[10px] text-white">
           全部
         </div>
         {['未打标签', '收藏', '分类', '厂商', '年份', '姿势…'].map((t) => (
           <div
             key={t}
-            className="truncate rounded px-1.5 py-0.5 text-[10px] text-gray-500"
+            className="truncate rounded px-1.5 py-0.5 text-[10px] text-app-text-4"
           >
             {t}
           </div>
@@ -528,10 +530,10 @@ const LibraryVisualMock: React.FC<{ target?: 'recognize' | 'panel' }> = ({
 }) => (
   <div className="relative flex h-full flex-col gap-2">
     <div className="flex items-center gap-1.5 text-[10px]">
-      <div className="flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-gray-400">
+      <div className="flex-1 rounded border border-app-border-2 bg-app-surface px-2 py-1 text-app-text-5">
         筛选文件夹名
       </div>
-      <div className="rounded border border-gray-200 bg-white px-1.5 py-1 text-gray-500">
+      <div className="rounded border border-app-border-2 bg-app-surface px-1.5 py-1 text-app-text-4">
         多选
       </div>
       {spot(
@@ -548,22 +550,22 @@ const LibraryVisualMock: React.FC<{ target?: 'recognize' | 'panel' }> = ({
       {['作者A', '作者B', '作者C', '作者D', '作者E', '作者F'].map((n, i) => (
         <div
           key={n}
-          className="relative overflow-hidden rounded border border-gray-200 bg-white"
+          className="relative overflow-hidden rounded border border-app-border-2 bg-app-surface"
         >
-          <div className="aspect-[4/3] bg-gray-200/70" />
+          <div className="aspect-[4/3] bg-app-surface-3" />
           {i % 3 === 0 && (
             <div className="absolute right-0.5 top-0.5 h-3 w-3 rounded-full bg-violet-500" />
           )}
-          <div className="truncate px-1 py-0.5 text-[9px] text-gray-500">
+          <div className="truncate px-1 py-0.5 text-[9px] text-app-text-4">
             {n}
           </div>
         </div>
       ))}
     </div>
     {target === 'panel' && (
-      <div className="absolute bottom-0 left-0 w-44 rounded border border-gray-200 bg-white p-1.5 shadow-lg">
-        <div className="mb-1 flex items-center gap-1 text-[9px] font-medium text-gray-600">
-          视觉标签 <span className="ml-auto text-gray-400">折叠 ▾ ✕</span>
+      <div className="absolute bottom-0 left-0 w-44 rounded border border-app-border-2 bg-app-surface p-1.5 shadow-lg">
+        <div className="mb-1 flex items-center gap-1 text-[9px] font-medium text-app-text-3">
+          视觉标签 <span className="ml-auto text-app-text-5">折叠 ▾ ✕</span>
         </div>
         <div className="flex flex-wrap gap-1">
           {['泳衣', '渔网袜', '全身', '注重脚部', '食物', '裸体'].map((t) => (
@@ -572,7 +574,7 @@ const LibraryVisualMock: React.FC<{ target?: 'recognize' | 'panel' }> = ({
               className={`rounded-full border px-1.5 py-0.5 text-[9px] ${
                 t === '渔网袜'
                   ? 'border-transparent bg-[#9D83E0] text-white'
-                  : 'text-gray-500'
+                  : 'text-app-text-4'
               }`}
             >
               {t}
@@ -587,7 +589,7 @@ const LibraryVisualMock: React.FC<{ target?: 'recognize' | 'panel' }> = ({
 /** 假「本地库」库根视觉筛选结果（平铺命中图片 + 分页） */
 const LibraryMediaMock: React.FC = () => (
   <div className="flex h-full flex-col gap-2">
-    <div className="flex items-center gap-2 text-[10px] text-gray-500">
+    <div className="flex items-center gap-2 text-[10px] text-app-text-4">
       <span>本地库 · 命中 128 张图</span>
       <span className="rounded bg-ant-color-primary px-1.5 py-0.5 text-[9px] text-white">
         视觉筛选 1
@@ -595,10 +597,10 @@ const LibraryMediaMock: React.FC = () => (
     </div>
     <div className="grid grid-cols-6 gap-1.5">
       {Array.from({ length: 24 }).map((_, i) => (
-        <div key={i} className="aspect-square rounded bg-gray-200/70" />
+        <div key={i} className="aspect-square rounded bg-app-surface-3" />
       ))}
     </div>
-    <div className="flex items-center justify-center gap-1 text-[9px] text-gray-400">
+    <div className="flex items-center justify-center gap-1 text-[9px] text-app-text-5">
       <span>‹</span>
       <span className="rounded bg-ant-color-primary px-1 text-white">1</span>
       <span>2</span>
@@ -611,8 +613,8 @@ const LibraryMediaMock: React.FC = () => (
 /** 假「本地库图片详情」右侧信息条：下半为视觉标签（点即跳转 / 可删） */
 const LibraryDetailMock: React.FC = () => (
   <div className="relative flex h-full gap-2">
-    <div className="flex-1 rounded bg-gray-200/70" />
-    <div className="flex w-28 shrink-0 flex-col gap-1.5 rounded border border-gray-200 bg-[#16181c] p-1.5 text-white">
+    <div className="flex-1 rounded bg-app-surface-3" />
+    <div className="flex w-28 shrink-0 flex-col gap-1.5 rounded border border-app-border-2 bg-[#16181c] p-1.5 text-white">
       <div className="flex items-center gap-1">
         <div className="h-5 w-5 rounded-full bg-white/25" />
         <div className="h-1.5 w-12 rounded bg-white/30" />
@@ -620,7 +622,7 @@ const LibraryDetailMock: React.FC = () => (
       <div className="h-1.5 w-full rounded bg-white/15" />
       <div className="h-1.5 w-4/5 rounded bg-white/15" />
       <div className="mt-auto border-t border-white/10 pt-1.5">
-        <div className="mb-1 text-[9px] font-medium text-gray-300">
+        <div className="mb-1 text-[9px] font-medium text-app-text-6">
           视觉标签（点即跳转筛选）
         </div>
         <div className="flex flex-wrap gap-1">
@@ -641,23 +643,23 @@ const LibraryDetailMock: React.FC = () => (
 /** 假「本地库」左栏标签树折叠按钮 */
 const LibraryTreeMock: React.FC = () => (
   <div className="flex h-full gap-1">
-    <div className="flex w-5 items-center justify-center rounded border border-gray-200 bg-white text-[10px] text-gray-400">
+    <div className="flex w-5 items-center justify-center rounded border border-app-border-2 bg-app-surface text-[10px] text-app-text-5">
       ‹
     </div>
-    <div className="w-20 shrink-0 space-y-1 rounded border border-gray-200 bg-white p-1.5">
+    <div className="w-20 shrink-0 space-y-1 rounded border border-app-border-2 bg-app-surface p-1.5">
       <div className="rounded bg-ant-color-primary px-1.5 py-0.5 text-[10px] text-white">
         全部
       </div>
       {['未打标签', '真人cos', '模型'].map((t) => (
         <div
           key={t}
-          className="truncate rounded px-1.5 py-0.5 text-[10px] text-gray-500"
+          className="truncate rounded px-1.5 py-0.5 text-[10px] text-app-text-4"
         >
           {t}
         </div>
       ))}
     </div>
-    <div className="min-w-0 flex-1 rounded border border-dashed border-gray-200" />
+    <div className="min-w-0 flex-1 rounded border border-dashed border-app-border-2" />
   </div>
 );
 
@@ -1009,13 +1011,13 @@ const dataTour: GuideStep[] = [
                 <span className="rounded bg-ant-color-primary px-2 py-1 text-[10px] text-white">
                   导出订阅
                 </span>
-                <span className="rounded border px-2 py-1 text-[10px] text-gray-600">
+                <span className="rounded border px-2 py-1 text-[10px] text-app-text-3">
                   导入订阅
                 </span>
                 <span className="rounded bg-ant-color-primary px-2 py-1 text-[10px] text-white">
                   导出用户数据
                 </span>
-                <span className="rounded border px-2 py-1 text-[10px] text-gray-600">
+                <span className="rounded border px-2 py-1 text-[10px] text-app-text-3">
                   导入用户数据
                 </span>
               </div>,

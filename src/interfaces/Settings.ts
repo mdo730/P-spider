@@ -37,6 +37,8 @@ export interface Settings_V2 {
     rememberCloseChoice: boolean;
     /** 超级旁观者模式：不进行任何「自动」下载（订阅/追新），仅浏览；手动保存/建库仍可用 */
     spectator?: boolean;
+    /** 界面主题：light 浅色（默认）/ dark 深色 / system 跟随系统 */
+    theme?: 'light' | 'dark' | 'system';
   };
   /** 图片切割预设（本地库右键「复制切割图像」用） */
   split: {

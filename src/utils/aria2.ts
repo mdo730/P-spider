@@ -144,7 +144,7 @@ class Aria2 {
       return;
     }
 
-    this.#log?.info('Ws received:', data);
+    this.#log?.debug('Ws received:', data);
 
     if (data.id) {
       const id = Number(data.id);
@@ -219,7 +219,7 @@ class Aria2 {
         method,
         params,
       };
-      this.#log?.info(`Call ${method} id=${id}`, payload);
+      this.#log?.debug(`Call ${method} id=${id}`, payload);
       this.#ws!.send(JSON.stringify(payload));
 
       this.#callbackMap.set(id, (data: any) => {
@@ -236,7 +236,7 @@ class Aria2 {
           reject(err);
           return;
         }
-        this.#log?.info(`Return ${method} id=${id}`, data.result);
+        this.#log?.debug(`Return ${method} id=${id}`, data.result);
         resolve(data.result);
       });
     });

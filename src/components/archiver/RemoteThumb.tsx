@@ -79,7 +79,7 @@ export const RemoteThumb: React.FC<RemoteThumbProps> = React.memo(
 
     const placeholder = (
       <div
-        className={`w-full h-full flex items-center justify-center text-gray-400 bg-gray-100 ${
+        className={`w-full h-full flex items-center justify-center text-app-text-5 bg-app-surface-2 ${
           placeholderClassName || ''
         }`}
       >

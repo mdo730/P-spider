@@ -37,7 +37,7 @@ export const PlatformBadge: React.FC<Props> = ({ platform }) => {
     <span
       title={label}
       aria-label={label}
-      className="absolute right-1 bottom-1 z-10 flex items-center justify-center w-5 h-5 rounded-full bg-white shadow"
+      className="absolute right-1 bottom-1 z-10 flex items-center justify-center w-5 h-5 rounded-full bg-app-surface shadow"
     >
       <img
         src={ICONS[platform]}

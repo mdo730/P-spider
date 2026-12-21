@@ -9,7 +9,7 @@ export interface StatusTextProps {
 
 export const StatusText: React.FC<StatusTextProps> = React.memo(({ task }) => {
   const [text, className] = R.cond<[DownloadTask], string[]>([
-    [R.propEq('waiting', 'status'), R.always(['🟡等待中', 'text-gray-500'])],
+    [R.propEq('waiting', 'status'), R.always(['🟡等待中', 'text-app-text-4'])],
     [R.propEq('active', 'status'), R.always(['▶︎下载中', ''])],
     [
       R.propEq('error', 'status'),

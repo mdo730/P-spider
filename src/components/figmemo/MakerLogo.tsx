@@ -16,14 +16,14 @@ export const MakerLogo: React.FC<{
         width={size}
         height={size}
         style={{ width: size, height: size }}
-        className={`shrink-0 rounded object-cover bg-gray-50 ${className || ''}`}
+        className={`shrink-0 rounded object-cover bg-app-surface-2 ${className || ''}`}
       />
     );
   }
   return (
     <span
       style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}
-      className={`shrink-0 inline-flex items-center justify-center rounded bg-gray-100 text-gray-400 leading-none ${className || ''}`}
+      className={`shrink-0 inline-flex items-center justify-center rounded bg-app-surface-2 text-app-text-5 leading-none ${className || ''}`}
     >
       {name.slice(0, 1)}
     </span>

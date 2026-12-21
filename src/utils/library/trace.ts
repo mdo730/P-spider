@@ -42,8 +42,11 @@ async function getTraceFilePath(): Promise<string> {
   return await path.join(dir, 'library-trace.json');
 }
 
-/** 读取联网溯源的本地缓存（文件路径 → 记录） */
-export async function readTraceMap(): Promise<Map<string, TracedRecord>> {
+// 模块级缓存：避免每次进入 FolderDetail / FolderGrid 都重新读盘 + JSON.parse
+let traceCache: Map<string, TracedRecord> | null = null;
+let traceLoading: Promise<Map<string, TracedRecord> | null> | null = null;
+
+async function loadTraceMap(): Promise<Map<string, TracedRecord> | null> {
   try {
     const file = await getTraceFilePath();
     if (!(await fs.exists(file))) return new Map();
@@ -52,10 +55,27 @@ export async function readTraceMap(): Promise<Map<string, TracedRecord>> {
     return new Map(Object.entries(obj));
   } catch (err) {
     log().warn('readTraceMap failed', err);
-    return new Map();
+    return null;
   }
 }
 
+/** 读取联网溯源的本地缓存（文件路径 → 记录）；返回副本，调用方可安全修改 */
+export async function readTraceMap(): Promise<Map<string, TracedRecord>> {
+  if (traceCache) return new Map(traceCache);
+  if (!traceLoading) {
+    traceLoading = loadTraceMap().finally(() => {
+      traceLoading = null;
+    });
+  }
+  const loaded = await traceLoading;
+  if (loaded) {
+    traceCache = loaded;
+    return new Map(loaded);
+  }
+  return new Map();
+}
+
+/** 写入溯源缓存并同步更新内存缓存 */
 export async function writeTraceMap(
   map: Map<string, TracedRecord>,
 ): Promise<void> {
@@ -63,6 +83,12 @@ export async function writeTraceMap(
   const obj: Record<string, TracedRecord> = {};
   for (const [key, value] of map) obj[key] = value;
   await fs.writeTextFile(file, JSON.stringify(obj, undefined, 2));
+  traceCache = new Map(map);
+}
+
+/** 手动使溯源缓存失效（外部改动文件时使用） */
+export function invalidateTraceCache(): void {
+  traceCache = null;
 }
 
 function escapeRegex(text: string): string {

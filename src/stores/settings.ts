@@ -77,6 +77,13 @@ export const useSettingsStore = create(
             ...(state.builtinProxy || {}),
           };
         }
+        if (version < 8) {
+          // 界面主题设置（默认浅色）；补齐 app 下新增默认字段
+          state.app = {
+            ...DEFAULT_SETTINGS.app,
+            ...(state.app || {}),
+          };
+        }
 
         return state;
       },

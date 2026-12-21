@@ -30,7 +30,7 @@ export const UserGuide: React.FC = () => {
         title="使用指南"
         aria-label="使用指南"
         onClick={() => setOpen(true)}
-        className="fixed top-4 right-4 z-[900] flex h-9 w-9 items-center justify-center rounded-full border-[1px] border-gray-200 bg-white text-gray-500 shadow-sm transition-colors hover:border-ant-color-primary hover:text-ant-color-primary"
+        className="fixed top-4 right-4 z-[900] flex h-9 w-9 items-center justify-center rounded-full border-[1px] border-app-border-2 bg-app-surface text-app-text-4 shadow-sm transition-colors hover:border-ant-color-primary hover:text-ant-color-primary"
       >
         <QuestionOutlined />
       </button>
@@ -43,7 +43,7 @@ export const UserGuide: React.FC = () => {
         onClose={() => setOpen(false)}
         footer={
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-app-text-5">
               各章可单独播放，也可一次看完全部
             </span>
             <Button
@@ -79,7 +79,7 @@ export const UserGuide: React.FC = () => {
                     ▶ 播放本节引导
                   </Button>
                 ) : null}
-                <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-gray-600">
+                <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-app-text-3">
                   {s.items.map((t, i) => (
                     <li key={i}>{t}</li>
                   ))}

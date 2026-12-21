@@ -16,6 +16,8 @@ interface ClashStatus {
   mixed_port: number;
   controller: string;
   subscription?: SubscriptionInfo | null;
+  /** 本机没有 IPv6 时，自动过滤掉的 IPv6-only 节点数 */
+  filtered_v6?: number;
 }
 
 interface CoreStatus {
@@ -52,7 +54,7 @@ interface ClashStore {
   traffic: SubscriptionInfo | null;
   checkCore: () => Promise<void>;
   installCore: () => Promise<void>;
-  start: (subUrl: string, port: number) => Promise<void>;
+  start: (subUrl: string, port: number) => Promise<number>;
   stop: () => Promise<void>;
   apply: () => Promise<void>;
   listProxies: () => Promise<void>;
@@ -120,6 +122,7 @@ export const useClashStore = create<ClashStore>((set, get) => ({
       delays: {},
     });
     setTimeout(() => void get().listProxies(), 4000);
+    return status.filtered_v6 ?? 0;
   },
   async stop() {
     await invoke('clash_stop');

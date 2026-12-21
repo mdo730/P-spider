@@ -61,6 +61,8 @@ export async function getAccountInfo(
     method: 'GET',
     url: `https://${HOST}`,
     responseType: 'text',
+    // 单次校验只重试一次，失败由调用方按退避节奏重试（避免启动阶段卡很久）
+    maxRetry: 2,
     headers: R.mergeRight(getCommonHeaders(false), {
       Cookie: cookieStringOverride,
     }),

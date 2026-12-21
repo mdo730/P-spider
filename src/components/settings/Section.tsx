@@ -32,7 +32,7 @@ export const Section: React.FC<SectionProps> = ({
   return (
     <context.Provider value={{ name }}>
       <section
-        className="mb-4 bg-white p-4 border-[1px] rounded-md"
+        className="mb-4 bg-app-surface p-4 border-[1px] rounded-md"
         aria-label={title}
       >
         <h2 className="font-bold text-xl mb-4 flex items-center">

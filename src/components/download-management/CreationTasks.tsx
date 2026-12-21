@@ -13,7 +13,7 @@ export const CreationTasks: React.FC = () => {
   if (creationTasks.length === 0) return null;
 
   return (
-    <section className="bg-white p-4 rounded-md border-[1px] mb-3">
+    <section className="bg-app-surface p-4 rounded-md border-[1px] mb-3">
       <h2 className="text-sm">{`共 ${creationTasks.length} 个任务创建中`}</h2>
       <ul className="mt-2 text-sm space-y-4 max-h-40 overflow-y-auto">
         {creationTasks.map((t) => (
