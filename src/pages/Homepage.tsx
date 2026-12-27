@@ -3,6 +3,8 @@ import React, { useRef } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { PostListGridView } from '../components/homepage/PostListGridView';
 import { DownloadController } from '../components/homepage/DownloadController';
+import { SampleBrowsePreview } from '../components/browse/SampleBrowsePreview';
+import { useRealGuideStore } from '../stores/real-guide';
 import { useAppStateStore } from '../stores/app-state';
 import { useHomepageStore } from '../stores/homepage';
 import { buildUserUrl } from '../twitter/url';
@@ -27,6 +29,7 @@ export const Homepage: React.FC = () => {
       cookieString: s.cookieString,
     }));
   const searchAbortControllerRef = useRef<AbortController>();
+  const browseGuideActive = useRealGuideStore((s) => s.tour?.id === 'browse');
 
   const startSearch = async (input: string) => {
     if (!input) return;
@@ -59,7 +62,7 @@ export const Homepage: React.FC = () => {
       <div>
         <PageHeader />
         <div className="shrink-0">
-          <section aria-label="搜索用户">
+          <section aria-label="搜索用户" data-guide="browse-search">
             <Space.Compact block>
               <Input
                 type="search"
@@ -134,6 +137,7 @@ export const Homepage: React.FC = () => {
               <DownloadController />
               <section
                 aria-label="用户信息"
+                data-guide="browse-user-info"
                 className="bg-app-surface border-[1px] border-app-border-3 rounded-md mt-4"
               >
                 <span className="sr-only" role="status">
@@ -185,8 +189,17 @@ export const Homepage: React.FC = () => {
         <section
           className="relative grow mt-4 pb-4 overflow-hidden h-full min-h-[50vh]"
           aria-label="内容预览"
+          data-guide="browse-media-grid"
         >
           <PostListGridView />
+        </section>
+      )}
+      {browseGuideActive && !userInfo.data && (
+        <section
+          className="relative grow mt-4 pb-4 overflow-y-auto h-full min-h-[50vh]"
+          aria-label="示例预览"
+        >
+          <SampleBrowsePreview platform="x" />
         </section>
       )}
     </div>

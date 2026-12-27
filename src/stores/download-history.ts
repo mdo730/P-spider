@@ -113,6 +113,8 @@ export interface TimelineGroup {
   categories?: string[];
   libraryTags?: string[];
   filterTokens?: string[];
+  /** 空时间流/引导时展示的示例推文（不是真实数据，不会触发下载或订阅） */
+  sample?: boolean;
 }
 
 /**
@@ -172,6 +174,8 @@ export async function getTimelineGroups(
 /** 生成媒体缩略图 URL（推特走 CDN 缩略图参数；其它平台原图即缩略图） */
 export function getMediaThumbUrl(record: DownloadHistoryRecord): string {
   if (record.mediaUrl) {
+    // 示例推文使用 data: 占位图，不能拼推特 CDN 的 ?format 参数
+    if (record.mediaUrl.startsWith('data:')) return record.mediaUrl;
     if (!record.platform || record.platform === 'twitter') {
       return `${record.mediaUrl}?format=jpg&name=thumb`;
     }

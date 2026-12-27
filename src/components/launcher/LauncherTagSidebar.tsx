@@ -117,6 +117,7 @@ export const LauncherTagSidebar: React.FC<Props> = ({
   return (
     <aside
       aria-label="标签树"
+      data-guide="launcher-tag-sidebar"
       className="w-56 shrink-0 flex flex-col bg-app-surface border-[1px] border-app-border-2 rounded-md overflow-hidden"
     >
       {header}

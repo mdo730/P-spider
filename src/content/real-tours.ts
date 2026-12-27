@@ -1,0 +1,1355 @@
+/**
+ * 真机操作引导：直接在真实界面上高亮目标控件，自动切换页面/设置分组，
+ * 带动画气泡逐步说明。锚点通过页面元素上的 `data-guide="..."` 标记。
+ */
+
+import type { GuideDemoKind } from '../components/guide/GuideDemo';
+import {
+  DEFAULT_ROOT_ID,
+  useLibraryRootsStore,
+} from '../stores/library-roots';
+
+export type RealGuidePlacement = 'top' | 'bottom' | 'left' | 'right';
+
+export interface RealGuideStep {
+  id: string;
+  title: string;
+  description: string;
+  /** 需要切换到的页面路由 id（src/constants/routes.tsx 里的 id） */
+  route?: string;
+  /** 需要切换到的设置页分组：general / download / sites / tools */
+  settingsTab?: string;
+  /** 真实界面锚点：页面元素 `data-guide` 属性的值 */
+  target?: string;
+  /** 气泡相对目标的位置（不填自动选空位） */
+  placement?: RealGuidePlacement;
+  /** 进入步骤时执行（例如打开某个弹窗），需要可重复执行 */
+  action?: () => void;
+  /** 离开本步骤时清理（例如关闭本步骤打开的浮窗/右键菜单） */
+  cleanup?: () => void;
+  /** 用户直接点击高亮目标后自动进入下一步 */
+  advanceOnClick?: boolean;
+  /** 示例界面（如右键菜单示例图 + 菜单），不依赖真实内容 */
+  demo?: GuideDemoKind;
+  /** 返回 false 时该步骤不参与本次引导（在引导开始时求值） */
+  when?: () => boolean;
+}
+
+export interface RealGuideTour {
+  id: string;
+  /** 归属的使用指南词条 id（不填表示不在词条里显示，如启动引导） */
+  sectionId?: string;
+  title: string;
+  description: string;
+  steps: RealGuideStep[];
+}
+
+const openAccountLoginModal = () => {
+  window.dispatchEvent(new CustomEvent('p-spider:open-account-login'));
+};
+
+const closeAccountLoginModal = () => {
+  window.dispatchEvent(new CustomEvent('p-spider:close-account-login'));
+};
+
+const isVisible = (el: HTMLElement | null) => {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+};
+const hasVisibleAnchor = (selector: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>(selector)).some(isVisible);
+const findVisibleAnchor = (selector: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+    isVisible,
+  ) || null;
+
+/** 本地库：切回默认「下载目录」库根、展开标签树并回到库根首页 */
+const goLibraryHome = () => {
+  const st = useLibraryRootsStore.getState();
+  if (st.activeRootId !== DEFAULT_ROOT_ID) st.setActiveRoot(DEFAULT_ROOT_ID);
+  let tries = 30;
+  const tick = () => {
+    const toggle = findVisibleAnchor('[data-guide="library-sidebar-toggle"]');
+    const sidebar = findVisibleAnchor('[data-guide="library-category-sidebar"]');
+    const toolbar = findVisibleAnchor('[data-guide="library-toolbar"]');
+    if (toggle && !sidebar && toggle.getAttribute('aria-label') === '展开标签树') {
+      toggle.click();
+    } else if (toggle && !toolbar) {
+      const crumb = Array.from(document.querySelectorAll<HTMLElement>('a')).find(
+        (a) => a.textContent?.trim() === '本地库' && isVisible(a),
+      );
+      if (crumb) crumb.click();
+      else {
+        const back = Array.from(
+          document.querySelectorAll<HTMLElement>('button'),
+        ).find((b) => b.textContent?.trim() === '返回库' && isVisible(b));
+        back?.click();
+      }
+    }
+    const ready =
+      !!findVisibleAnchor('[data-guide="library-toolbar"]') &&
+      !!findVisibleAnchor('[data-guide="library-category-sidebar"]');
+    if (!ready && tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** 本地库：打开示例文件夹详情（如果还没打开） */
+const openSampleLibraryFolder = () => {
+  if (findVisibleAnchor('[data-guide="library-sample-detail"]')) return;
+  let clicked = false;
+  let tries = 30;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="library-sample-detail"]')) return;
+    const folder = findVisibleAnchor('[data-guide="library-sample-folder"]');
+    if (!clicked && folder) {
+      clicked = true;
+      // data-guide 在外层卡片 li 上，真正打开文件夹的 onClick 在内层按钮上
+      const openBtn = folder.querySelector<HTMLButtonElement>('button');
+      if (openBtn) openBtn.click();
+      else folder.click();
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** 本地库：打开示例文件夹的视觉筛选浮窗 */
+const openSampleVisionPanel = () => {
+  if (findVisibleAnchor('[data-guide="library-vision-panel"]')) return;
+  openSampleLibraryFolder();
+  let tries = 30;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="library-vision-panel"]')) return;
+    const btn = findVisibleAnchor('[data-guide="library-sample-vision-btn"]');
+    if (btn) {
+      btn.click();
+      return;
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  setTimeout(tick, 120);
+};
+const closeSampleVisionPanel = () => {
+  if (!findVisibleAnchor('[data-guide="library-vision-panel"]')) return;
+  const btn = findVisibleAnchor('[data-guide="library-sample-vision-btn"]');
+  if (btn) {
+    btn.click();
+    return;
+  }
+  const panel = findVisibleAnchor('[data-guide="library-vision-panel"]');
+  panel?.querySelector<HTMLElement>('button[title="关闭"]')?.click();
+};
+
+/** fig-memo：展开左侧标签树（默认折叠） */
+const ensureFigmemoSidebar = () => {
+  if (findVisibleAnchor('[data-guide="figmemo-tag-sidebar"]')) return;
+  let clicked = false;
+  let tries = 30;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="figmemo-tag-sidebar"]')) return;
+    const btn = findVisibleAnchor('[data-guide="figmemo-sidebar-toggle"]');
+    if (!clicked && btn && btn.getAttribute('title') === '展开标签') {
+      clicked = true;
+      btn.click();
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** fig-memo：打开第一篇文章详情 */
+const openFirstFigmemoArticle = () => {
+  if (findVisibleAnchor('[data-guide="figmemo-detail-toolbar"]')) return;
+  let clicked = false;
+  let tries = 40;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="figmemo-detail-toolbar"]')) return;
+    const card = findVisibleAnchor('[data-guide="figmemo-article-card"]');
+    if (!clicked && card) {
+      clicked = true;
+      card.click();
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** moeyo：打开第一篇文章详情 */
+const openFirstMoeyoArticle = () => {
+  if (findVisibleAnchor('[data-guide="moeyo-detail-toolbar"]')) return;
+  let clicked = false;
+  let tries = 40;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="moeyo-detail-toolbar"]')) return;
+    const card = findVisibleAnchor('[data-guide="moeyo-article-card"]');
+    if (!clicked && card) {
+      clicked = true;
+      card.click();
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** 设置：打开「编辑侧边栏」弹窗 */
+const openSettingsSidebarModal = () => {
+  let tries = 24;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="settings-sidebar-modal"]')) return;
+    const btn = Array.from(
+      document.querySelectorAll<HTMLElement>('button'),
+    ).find((b) => b.textContent?.trim() === '编辑侧边栏' && isVisible(b));
+    if (btn) btn.click();
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+const closeSettingsSidebarModal = () => {
+  const modal = findVisibleAnchor('[data-guide="settings-sidebar-modal"]');
+  if (!modal) return;
+  const wrap = modal.closest('.ant-modal-wrap');
+  const closeBtn =
+    wrap?.querySelector<HTMLElement>('.ant-modal-close') ||
+    document.querySelector<HTMLElement>('.ant-modal-close');
+  closeBtn?.click();
+};
+
+/** hpoi：点击 Segmented 标签（情报 / 相册 / 收藏） */
+const clickHpoiTab = (label: string) => {
+  const tabs = findVisibleAnchor('[data-guide="hpoi-tabs"]');
+  if (!tabs) return false;
+  const item = Array.from(
+    tabs.querySelectorAll<HTMLElement>('.ant-segmented-item-label'),
+  ).find((el) => el.textContent?.trim() === label);
+  if (!item) return false;
+  const input = item.closest('label')?.querySelector<HTMLInputElement>('input');
+  (input || item).click();
+  return true;
+};
+
+const clickHpoiHomeButton = () => {
+  const btn = Array.from(document.querySelectorAll<HTMLElement>('button')).find(
+    (b) => b.textContent?.trim() === '返回主页' && isVisible(b),
+  );
+  if (btn) {
+    btn.click();
+    return true;
+  }
+  return false;
+};
+
+/** hpoi：回到 hpoi 根列表（情报标签、清空搜索、退出详情） */
+const ensureHpoiHome = () => {
+  let tries = 30;
+  let clickedBack = false;
+  let cleared = false;
+  let clickedTab = false;
+  const schedule = () => {
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  const tick = () => {
+    if (
+      findVisibleAnchor('[data-guide="hpoi-intel-filters"]') &&
+      findVisibleAnchor('[data-guide="hpoi-tabs"]')
+    ) {
+      return;
+    }
+    if (!findVisibleAnchor('[data-guide="hpoi-search"]')) {
+      if (!clickedBack) clickedBack = clickHpoiHomeButton();
+      schedule();
+      return;
+    }
+    if (!findVisibleAnchor('[data-guide="hpoi-tabs"]')) {
+      const clearIcon = Array.from(
+        document.querySelectorAll<HTMLElement>('.ant-input-clear-icon'),
+      ).find(isVisible);
+      if (clearIcon && !cleared) {
+        cleared = true;
+        clearIcon.click();
+      }
+      schedule();
+      return;
+    }
+    if (!findVisibleAnchor('[data-guide="hpoi-intel-filters"]')) {
+      if (!clickedTab) clickedTab = clickHpoiTab('情报');
+      else clickHpoiTab('情报');
+      schedule();
+      return;
+    }
+    schedule();
+  };
+  tick();
+};
+
+/** hpoi：打开第一条情报的词条详情 */
+const openFirstHpoiIntel = () => {
+  if (findVisibleAnchor('[data-guide="hpoi-detail-toolbar"]')) return;
+  let clicked = false;
+  let tries = 50;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="hpoi-detail-toolbar"]')) return;
+    if (!clicked) {
+      if (!findVisibleAnchor('[data-guide="hpoi-intel-filters"]')) {
+        clickHpoiTab('情报');
+      }
+      const item = findVisibleAnchor('[data-guide="hpoi-intel-item"]');
+      if (item) {
+        clicked = true;
+        item.click();
+      }
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** hpoi：切到相册标签 */
+const openHpoiAlbumTab = () => {
+  let tries = 40;
+  let clickedBack = false;
+  let clickedTab = false;
+  const schedule = () => {
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="hpoi-album-filters"]')) return;
+    if (!findVisibleAnchor('[data-guide="hpoi-tabs"]')) {
+      if (!clickedBack) clickedBack = clickHpoiHomeButton();
+      schedule();
+      return;
+    }
+    if (!clickedTab || !findVisibleAnchor('[data-guide="hpoi-album-filters"]')) {
+      clickedTab = clickHpoiTab('相册');
+    }
+    schedule();
+  };
+  tick();
+};
+
+/** hpoi：打开第一个相册详情 */
+const openFirstHpoiAlbum = () => {
+  if (findVisibleAnchor('[data-guide="hpoi-album-detail-toolbar"]')) return;
+  openHpoiAlbumTab();
+  let clicked = false;
+  let tries = 50;
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="hpoi-album-detail-toolbar"]')) return;
+    if (!clicked) {
+      if (!findVisibleAnchor('[data-guide="hpoi-album-filters"]')) {
+        clickHpoiTab('相册');
+      }
+      const card = findVisibleAnchor('[data-guide="hpoi-album-card"]');
+      if (card) {
+        clicked = true;
+        card.click();
+      }
+    }
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  tick();
+};
+
+/** hpoi：切到收藏标签 */
+const openHpoiFavTab = () => {
+  let tries = 40;
+  let clickedBack = false;
+  let clickedTab = false;
+  const schedule = () => {
+    if (tries-- > 0) setTimeout(tick, 150);
+  };
+  const tick = () => {
+    if (findVisibleAnchor('[data-guide="hpoi-fav-pane"]')) return;
+    if (!findVisibleAnchor('[data-guide="hpoi-tabs"]')) {
+      if (!clickedBack) clickedBack = clickHpoiHomeButton();
+      schedule();
+      return;
+    }
+    if (!clickedTab || !findVisibleAnchor('[data-guide="hpoi-fav-pane"]')) {
+      clickedTab = clickHpoiTab('收藏');
+    }
+    schedule();
+  };
+  tick();
+};
+
+/** 时间流：打开/关闭右下角标签筛选浮窗（点击真实按钮） */
+const openTimelineFilter = () => {
+  if (hasVisibleAnchor('[data-guide="timeline-filter-popup"]')) return;
+  document
+    .querySelector<HTMLElement>('[data-guide="timeline-filter-btn"]')
+    ?.click();
+};
+const closeTimelineFilter = () => {
+  if (!hasVisibleAnchor('[data-guide="timeline-filter-popup"]')) return;
+  document
+    .querySelector<HTMLElement>('[data-guide="timeline-filter-btn"]')
+    ?.click();
+};
+
+const xLoginSteps: RealGuideStep[] = [
+  {
+    id: 'account',
+    title: '打开账号登录',
+    description:
+      '点击左侧栏最上面的头像，打开 X 登录窗口（也可以直接点「下一步」由引导帮你打开）。',
+    target: 'sidebar-account',
+    placement: 'right',
+    advanceOnClick: true,
+  },
+  {
+    id: 'auth-token',
+    title: '填写 auth_token',
+    description:
+      '把浏览器里 x.com Cookie 的 auth_token 粘到这里。登录弹窗下方有「寻找 CookieString 的方法」，可以查看具体复制步骤。',
+    action: openAccountLoginModal,
+    target: 'account-modal-auth-token',
+    placement: 'bottom',
+  },
+  {
+    id: 'ct0',
+    title: '填写 ct0',
+    description:
+      '把同一个 x.com Cookie 里的 ct0 值粘贴到这里。auth_token 和 ct0 两项都填写完整后再提交。',
+    target: 'account-modal-ct0',
+    placement: 'bottom',
+  },
+  {
+    id: 'submit',
+    title: '确认登录',
+    description:
+      '点击「确定」提交。校验成功后左上角会显示你的头像与用户名；如果提示失败，请检查 Cookie 是否过期或代理是否可用。未填完也可以先点「下一步」，之后再回来登录。',
+    action: openAccountLoginModal,
+    target: 'account-modal-submit',
+    placement: 'left',
+  },
+];
+
+const onboardingXLoginSteps: RealGuideStep[] = xLoginSteps.map((s) => ({
+  ...s,
+  description:
+    s.id === 'account'
+      ? '登录 X：点击左侧栏最上面的头像，填入 auth_token 和 ct0。已登录的话可以直接点「下一步」；暂时不想登录也可以稍后处理。'
+      : s.id === 'submit'
+        ? '填好后点「确定」完成登录；成功后左上角会显示头像和用户名。已登录或暂不登录可直接点「下一步」。'
+        : s.description,
+}));
+
+export const REAL_GUIDE_TOURS: RealGuideTour[] = [
+  {
+    id: 'onboarding',
+    title: '启动引导',
+    description: '首次启动的基础设置引导：保存目录、代理、登录 X，以及按需开启扩展功能',
+    steps: [
+      {
+        id: 'welcome',
+        title: '欢迎使用 P-Spider',
+        description:
+          '先花 1 分钟完成基础设置：保存目录、网络代理和登录 X；随后会介绍几个可按需开启的扩展功能。\n随时可以点「跳过」，之后在右上角「?」→ 启动引导里重新观看。',
+      },
+      {
+        id: 'save-path',
+        title: '确认保存目录',
+        description:
+          '请先确认要存放所有下载文件的目录：点击右侧「选择路径」，选择你希望保存下载内容的文件夹（例如 D:\\Downloads）。选好后点击「下一步」。',
+        route: 'settings',
+        settingsTab: 'download',
+        target: 'settings-save-path',
+        placement: 'right',
+      },
+      {
+        id: 'name-template',
+        title: '确认文件夹与文件名模板',
+        description:
+          '文件夹模板决定 X / pixiv 下载时如何创建子文件夹：默认 %USER_NAME% 会按作者名分文件夹（清空则直接放在保存目录根下）。文件名模板默认 %POST_TIME% %USER_SCREEN_NAME% %POST_ID%-%MEDIA_INDEX%%EXT% 决定文件名。Pawchive / fig-memo / moeyo 的目录规则固定，不受这两个模板影响。',
+        route: 'settings',
+        settingsTab: 'download',
+        target: 'settings-name-template',
+        placement: 'right',
+      },
+      {
+        id: 'proxy',
+        title: '确认网络代理 · 状态',
+        description:
+          '确认代理已启用。默认「使用系统代理」：App 会自动读取 Windows 系统代理的实际地址，请确保代理软件已开启「系统代理」。也可以关闭系统代理改用手动代理，或使用下方「内置代理（Clash 订阅）」。Pawchive / hpoi 等国内可直连站点会自动直连。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-proxy',
+        placement: 'bottom',
+      },
+      {
+        id: 'proxy-address',
+        title: '核对代理端口是否一致',
+        description:
+          '请核对代理软件的本地 HTTP / 混合端口与这里是否一致（Clash 默认 7890、v2rayN 默认 10809；使用系统代理时这里会自动读取，无需手填）。填写或切换后，可以点「测试代理连接」确认能正常访问 X——端口不一致是登录 X 失败最常见的原因。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-proxy-address',
+        placement: 'bottom',
+      },
+      ...onboardingXLoginSteps,
+      {
+        id: 'figmemo',
+        title: '按需开启 · fig-memo',
+        description:
+          '扩展功能默认关闭，可按需开启：fig-memo 是一个专注于美少女手办评测的日文博客网站（本软件收录的是 fig-memo R18 / fig-memo-r18.site 的文章）。开启后左侧栏出现入口，可按分类订阅追新评测文章、按需建库，并用左侧标签树（分类 / 厂商 / 年份）筛选；文章内支持 WD14 视觉标签筛选、hpoi 关联、收藏和保存图片到本地。\n想用就点一下开关，不需要就直接点「下一步」。',
+        action: closeAccountLoginModal,
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-figmemo-enable',
+        placement: 'bottom',
+        advanceOnClick: true,
+      },
+      {
+        id: 'moeyo',
+        title: '按需开启 · moeyo',
+        description:
+          'moeyo 是日本老牌手办评测网站。开启后左侧栏出现入口：可按分类订阅追新 / 建库、用标签树筛选，支持 WD14 视觉标签、收藏和保存文章图片；文章详情会提取「发售元 / 商品名 / 比例」方便到 hpoi 搜索同款，若 fig-memo 也有同词条文章还能一键跳转查看。不需要就点「下一步」。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-moeyo-enable',
+        placement: 'bottom',
+        advanceOnClick: true,
+      },
+      {
+        id: 'hpoi',
+        title: '按需开启 · HPOI 情报',
+        description:
+          'HPOI 是一个中文手办模型资料库与社区网站。开启后左侧栏出现 hpoi 入口，可浏览手办情报（新品 / 资讯）、搜索手办词条与相册、收藏词条；时间流也会纳入所选分类的 hpoi 情报（手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型，可多选）。登录 hpoi 后还可查看 R18 内容与「只看收藏相关」情报，并可选安装离线索引加速搜索。不需要就点「下一步」。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-hpoi-enable',
+        placement: 'bottom',
+        advanceOnClick: true,
+      },
+      {
+        id: 'launcher',
+        title: '按需开启 · 启动器',
+        description:
+          '启动器把常用的 exe / 快捷方式 / 文件夹收进左侧栏，按标签树分类，单击选中、双击启动；默认关闭，需要就点开关，不需要就点「下一步」。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-launcher-enable',
+        placement: 'bottom',
+        advanceOnClick: true,
+      },
+      {
+        id: 'finish',
+        title: '基础设置完成',
+        description:
+          '左侧栏可以切换时间流 / X主页 / 本地库 / 订阅等功能。想深入了解某个功能，点右上角「?」打开使用指南，每个词条里都有对应的真机引导；也可以随时在「启动引导」里重新观看。',
+      },
+    ],
+  },
+  {
+    id: 'timeline',
+    sectionId: 'timeline',
+    title: '时间流：来源、标签与右键功能',
+    description:
+      '从时间流的内容来源讲起，串起标签筛选、相关设置，以及图片右键菜单里的复制、切割图像和 WD14 识别',
+    steps: [
+      {
+        id: 'overview',
+        title: '时间流是什么',
+        description:
+          '时间流把 X / Pawchive / pixiv 的订阅刷新结果、X 转贴、fig-memo / moeyo 新文章和 hpoi 情报，合并成一条按发布时间倒序排列的列表；内容即使还没下载也会显示（fig-memo / moeyo / hpoi 需先开启对应功能）。这里只聚合近 N 天（默认 7 天，可设 1~30 天）。',
+        route: 'timeline',
+        target: 'timeline-overview',
+        placement: 'bottom',
+      },
+      {
+        id: 'card',
+        title: '一条内容怎么看',
+        description:
+          '每条内容是一张卡片：作者 / 站点、@用户名、发布时间、正文（超过「正文最大字数」折叠）、媒体区（最多显示「单条最大图片数」，超出提示「还有 N 张图」）。记事或已下载的 fig-memo / moeyo 条目有「查看正文」；转贴卡片会显示「转贴」和「转推自 @xxx（等 N 人）」。',
+        target: 'timeline-card',
+        placement: 'bottom',
+      },
+      {
+        id: 'card-tags',
+        title: '卡片上的标签',
+        description:
+          'X / Pawchive / pixiv 卡片会显示命中的本地库分类标签（最多前 3 个，超出显示 +N）——来自本地库给作者文件夹打的分类；fig-memo / moeyo / hpoi 的记事显示站点分类。后面的「标签筛选」就是按这些标签过滤。',
+        target: 'timeline-card-tags',
+        placement: 'bottom',
+      },
+      {
+        id: 'filter',
+        title: '按标签筛选',
+        description:
+          '点右下角标签按钮打开筛选浮窗：胶囊可多选，命中任意一个就显示（并集），没命中的条目隐藏；点「全部」清空筛选。可选项包括本地库分类标签、「转贴」，以及已开启的 fig-memo / moeyo / hpoi——没有按 X / Pawchive / pixiv 平台筛选的胶囊。',
+        action: openTimelineFilter,
+        cleanup: closeTimelineFilter,
+        target: 'timeline-filter-popup',
+        placement: 'left',
+      },
+      {
+        id: 'settings-timeline',
+        title: '相关设置 · 时间流显示',
+        description:
+          '设置 → 常规 → 时间流：「正文最大字数」（默认 200，超出折叠）、「单条最大图片数」（默认 6，超出提示还有 N 张）、「保留天数」（默认 7，范围 1~30；时间流与订阅结果缓存都按这个天数保留）。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-timeline',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-moeyo-timeline',
+        title: '相关设置 · moeyo 进时间流的分类',
+        description:
+          '设置 → 站点 → moeyo：「进时间流的分类」决定哪些 moeyo 新文章会进入时间流；不勾的分类不会作为新记事出现，全部不勾则 moeyo 不进时间流（但仍可在 moeyo 页单独浏览）。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-moeyo-timeline',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-hpoi-timeline',
+        title: '相关设置 · hpoi 进时间流',
+        description:
+          '设置 → 站点 → hpoi：勾选要进时间流的分类（手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型，可多选；全部不勾则时间流不显示 hpoi）。打开「只看收藏相关」后，时间流只保留已收藏词条或关联厂商 / 作品 / 角色有新情报的条目；登录 hpoi 后才能看到 R18 内容。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-hpoi-timeline',
+        placement: 'bottom',
+      },
+      {
+        id: 'date-scrubber',
+        title: '按日期快速定位',
+        description:
+          '右下角时钟按钮可展开日期刻度条：按住上下拖动会显示日期与「X 天前」，松手定位到该日期附近的第一条内容并自动加载足够条数；点空白处取消。刻度按当前保留天数生成。',
+        route: 'timeline',
+        target: 'timeline-date-scrubber',
+        placement: 'left',
+      },
+      {
+        id: 'refresh',
+        title: '手动刷新与自动刷新',
+        description:
+          '点右下角刷新：并行检查所有订阅（含转贴更新）并更新 hpoi 情报，完成后重新汇总时间流，过程中显示「更新订阅 done/total · 新增 N」。另外每 20 分钟会自动刷新 fig-memo / moeyo 站点列表和 hpoi 情报——自动刷新不会触发订阅检查，X / Pawchive / pixiv 想刷新要手动点这里。',
+        target: 'timeline-refresh-btn',
+        placement: 'left',
+      },
+      {
+        id: 'retweet',
+        title: '转贴与订阅原作者',
+        description:
+          '转贴只进时间流、不自动下载。转贴卡片底部可以「订阅原作者」（默认 12 小时 / 照片+视频+GIF / 不含转推）；右侧下拉可改刷新间隔、媒体类型，或勾选「转推（只进时间流）」。已订阅时按钮会变成「更新订阅」。',
+        target: 'timeline-sample-retweet-subscribe',
+        placement: 'top',
+      },
+      {
+        id: 'context-menu',
+        title: '右键菜单：图片与媒体',
+        description:
+          '在图片 / GIF 上右键：复制图像、复制切割图像、WD14 识别标签、打开本地储存位置（已下载时）、打开原网页 / 复制原网页；未下载的图片、GIF 或视频还会多一项「保存到本地」，点击后走正常下载队列。已下载的视频右键可「打开 / 在资源管理器中打开」。',
+        demo: 'timeline-context-menu',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-split',
+        title: '相关设置 · 图片切割',
+        description:
+          '右键「复制切割图像」按这里的预设切割：切割方向（左右切竖条 / 上下切横条）、切割条数（2~20，默认 4）；打开「附带作者 / 原帖信息」后，除 N 张图外还会把作者 ID / 原文链接以文本一并写入剪贴板（粘贴即 N 张图）。',
+        route: 'settings',
+        settingsTab: 'download',
+        target: 'settings-split',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-wd14',
+        title: '相关设置 · WD14 视觉识别',
+        description:
+          '右键「WD14 识别标签」会对图片跑 WD14，按类别展示中英标签（越靠前置信度越高），勾选后可一键复制英文关键词到剪贴板。使用前先在这里下载模型：设置 → 工具与数据 → 视觉识别（WD14）；引擎默认内置 CPU（无需 Python），也可切换外挂 Python 用 GPU；模型目录、每篇取图数也在这一节调整。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-wd14',
+        placement: 'bottom',
+      },
+      {
+        id: 'finish',
+        title: '时间流要点回顾',
+        description:
+          '记住三件事：① 时间流只聚合近 N 天内容，所有来源按发布时间倒序混排；② 标签筛选按钮和日期刻度条在右下角，手动刷新检查订阅，自动刷新只更新站点列表与 hpoi 情报；③ 图片右键可复制、切割、WD14 识别和保存到本地，对应预设分别在「下载 → 图片切割」与「工具与数据 → 视觉识别（WD14）」。',
+        route: 'timeline',
+      },
+    ],
+  },
+  {
+    id: 'browse',
+    sectionId: 'browse',
+    title: '浏览与订阅：X主页 / Pawchive / pixiv',
+    description:
+      '三个平台页面布局一致：检索 → 信息卡 → 下载配置（订阅 / 观察）→ 媒体网格；依次看每个平台的入口与差异',
+    steps: [
+      {
+        id: 'x-search',
+        title: 'X主页 · 检索与共同布局',
+        description:
+          'X主页、Pawchive、pixiv 三个页面的布局几乎一致：顶部搜索栏 → 点「加载 / 检索」→ 信息卡 → 下载配置 → 媒体网格（无限滚动，悬停卡片才显示操作）。先看 X主页：支持用户名 / @用户名 / 主页链接 / 推文链接，需要先登录 X（未登录时输入框禁用并提示先登录）；搜索历史可点击重新检索或「清空」。未加载用户时引导会显示「示例」预览。',
+        route: 'home',
+        target: 'browse-search',
+        placement: 'bottom',
+      },
+      {
+        id: 'x-user',
+        title: 'X主页 · 用户信息卡',
+        description:
+          '加载成功后出现用户信息卡：头像、昵称、共 N 个媒体、@用户名，点击卡片可跳转到 x.com 主页。没有真实数据时这里显示带「示例」标记的信息卡、配置与网格，方便了解布局。',
+        target: 'browse-user-info',
+        placement: 'bottom',
+      },
+      {
+        id: 'x-config',
+        title: 'X主页 · 下载配置、订阅与观察',
+        description:
+          '下载配置：日期范围（至今 / 7 天 / 15 天 / 1 个月 / 6 个月 / 1 年）、媒体类型（视频 / 照片 / GIF，至少选一种）、转推（订阅时一并抓取转推，只进时间流不下载，默认关）、下载源「帖子」（能下更早但较慢）/「媒体」（更快）；点「开始下载」创建任务。下方选择刷新间隔（15 分钟~1 天）：订阅 = 自动检查并下载新内容；👀 观察 = 只进时间流不下载；已订阅 / 已观察可点击取消。',
+        target: 'browse-download-config',
+        placement: 'bottom',
+      },
+      {
+        id: 'x-grid',
+        title: 'X主页 · 媒体网格与单条下载',
+        description:
+          '网格每张卡片是一条媒体：悬停显示「打开推文 / 下载图片 / 下载视频 / 下载 GIF（视频）」；视频右下角显示时长、GIF 有角标；滚动到底自动加载更多，没有更多时提示「列表没有更多数据了」。单条下载和批量任务都会出现在左侧栏「下载管理」。',
+        target: 'browse-media-grid',
+        placement: 'top',
+      },
+      {
+        id: 'paw-search',
+        title: 'Pawchive · 检索创作者',
+        description:
+          '切到 Pawchive：布局与 X主页相同，但不需要 X 登录。搜索框填创作者链接或 ID（如 https://pawchive.pw/fanbox/user/3316400 或 3316400），按钮叫「检索」；格式错误会在下方提示；搜索历史与 X主页共用。未检索时同样显示示例预览。',
+        route: 'archiver',
+        target: 'browse-search',
+        placement: 'bottom',
+      },
+      {
+        id: 'paw-config',
+        title: 'Pawchive · 批量下载与订阅',
+        description:
+          '配置区叫「批量下载与订阅」：日期范围（至今 / 7 天 / 30 天 / 90 天 / 1 年）、媒体类型（照片 / 视频 / GIF）、「开始下载全部」、订阅刷新间隔（15 分钟~1 天）、转贴模式下拉（转贴在三个平台都只进时间流、不下载）、订阅 / 观察。下载固定按「保存目录 / 创作者名 / 帖子标题」建目录，不受文件夹模板影响。',
+        target: 'browse-download-config',
+        placement: 'bottom',
+      },
+      {
+        id: 'paw-grid',
+        title: 'Pawchive · 帖子网格',
+        description:
+          '一帖一格：封面取首张图片；左上「N 附件」、左下「部分仅预览」、右上「MEGA」（正文提取的网盘链接）、右下「视频」；悬停操作为「打开帖子 / 下载 (N)」——全部仅预览时变为「下载缩略图 (N)」，没有附件只有 MEGA 时变为「下载 MEGA (N)」。没有内容时底部显示「暂无内容」。',
+        target: 'browse-media-grid',
+        placement: 'top',
+      },
+      {
+        id: 'pixiv-entry',
+        title: 'pixiv · 需要先登录',
+        description:
+          '切到 pixiv：这个平台需要先登录才能搜索与下载。未配置时这里显示「尚未配置 pixiv 登录」提示和「去设置」按钮（仍会显示示例预览）；下一步会直接带你去 设置 → 站点 → pixiv 的登录位置。已经登录的话这里会直接显示搜索栏：支持画师主页链接 / 作品链接 / 数字 ID，按钮「加载」。',
+        route: 'pixiv',
+        target: 'pixiv-entry',
+        placement: 'bottom',
+      },
+      {
+        id: 'pixiv-settings-login',
+        title: 'pixiv · 前往设置登录',
+        description:
+          '设置 → 站点 → pixiv 登录区域。方式一「浏览器登录（推荐）」：点「打开 pixiv 登录页」→ 在浏览器完成登录（验证码 / 两步验证都在浏览器完成），一般会自动回跳并完成登录；若停在 accounts.pixiv.net/post-redirect 或提示打开 pixiv，点「打开」等它跳完；实在不行就把地址栏以 pixiv://account/login?code=… 结尾的整段粘到右侧输入框，点「完成登录」（code 约 30 秒有效）。方式二「高级 / 兜底」：粘贴 refresh_token 后点「保存并校验 refresh_token」；右侧显示「已登录：用户名（@账号 · ID）」即成功，「清除登录」可退出。登录成功后回到 pixiv 页面再加载画师。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-pixiv-login',
+        placement: 'bottom',
+      },
+      {
+        id: 'pixiv-config',
+        title: 'pixiv · 画师信息、下载配置与订阅',
+        description:
+          '回到 pixiv 页面加载画师后：画师卡显示名称、@account、pixiv ID，可点击跳转 pixiv 主页。下载配置：作品类型（插画 / 漫画 / 动图，勾选同时决定批量下载与订阅的类型，至少勾一种）、时间范围（至今 / 最近 1 个月 / 最近 1 年）、「开始下载全部（按筛选）」；订阅追新：间隔 1 / 3 / 6 / 12 小时、1 / 2 天，「订阅该画师 / 已订阅」自动追新下载，「👀 观察 / 已观察」只进时间流。R18 内容需 pixiv 账号开启「R-18 表示」；ugoira 动图默认存 mp4，开启「GIF 转真 gif」后存 gif。',
+        route: 'pixiv',
+        target: 'browse-download-config',
+        placement: 'bottom',
+      },
+      {
+        id: 'pixiv-grid',
+        title: 'pixiv · 作品网格',
+        description:
+          '作品网格每张卡片是一件作品：右上角显示类型（插画 / 漫画 / 动图 · N图），R18 作品左上角有 R18 标；悬停操作为「打开原作品 / 下载（全部页）」。滚动到底自动加载更多，加载完显示已加载全部 N 件作品。',
+        target: 'browse-media-grid',
+        placement: 'top',
+      },
+      {
+        id: 'finish',
+        title: '三平台对照与收尾',
+        description:
+          '共同流程：输入 → 加载 → 看信息卡 → 选配置 → 开始下载（或单条下载）→ 到「下载管理」看进度；订阅自动下载新内容，👀 观察只进时间流，订阅刷新结果也会进时间流。差异：X 需登录、有转推/下载源选项、网格按单条媒体；Pawchive 无需登录、按帖子下载整帖附件或 MEGA、目录固定创作者名/帖子标题；pixiv 需 refresh_token、按作品类型筛选与订阅、网格按单件作品。左侧栏「订阅」页可统一管理 / 一键刷新 / 导入导出订阅。',
+        route: 'home',
+      },
+    ],
+  },
+  {
+    id: 'library',
+    sectionId: 'library',
+    title: '本地库：库根、标签、视觉识别与图片操作',
+    description:
+      '从本地库的库根与标签树讲起，进入示例文件夹体验详情、视觉筛选与图片查看，再串起 WD14 与图片切割设置',
+    steps: [
+      {
+        id: 'overview',
+        title: '本地库是什么',
+        description:
+          '本地库用来浏览和整理已下载的媒体：默认库根就是下载保存目录，也可以添加外部库根；它不会移动磁盘里的原始文件，标签、封面、视觉索引只保存在应用数据里。空库或播放引导时会先显示 3 个示例文件夹（卡片带「示例」标记），有真实内容后示例自动隐藏。',
+        route: 'library',
+        action: goLibraryHome,
+        target: 'library-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'roots',
+        title: '库根切换与管理',
+        description:
+          '左侧顶部的下拉切换「下载目录」或添加的外部库根；选「＋ 添加库根…」会打开「添加库根」窗口，填名称并选择目录即可；右侧齿轮打开「管理库根」，可改名或移除外部库根（移除只删配置，不删磁盘文件；下载目录默认且不可移除）。',
+        action: goLibraryHome,
+        target: 'library-roots',
+        placement: 'right',
+      },
+      {
+        id: 'categories',
+        title: '左侧分类标签树',
+        description:
+          '「全部」显示当前库根的所有一级文件夹，「未打标签」显示未归类的文件夹；「自定义标签」支持多级（示例中为 手办 > 比例手办 / 景品）。点标签只显示属于该标签（含子标签）的文件夹并显示数量；底部「新建标签」；标签悬停「⋯」可新建子标签 / 重命名 / 删除（只解除文件夹关联，不删文件夹）。',
+        action: goLibraryHome,
+        target: 'library-category-sidebar',
+        placement: 'right',
+      },
+      {
+        id: 'sidebar-toggle',
+        title: '折叠 / 展开标签树',
+        description:
+          '标签树与内容之间的竖条按钮：点 ‹ 折叠标签树，把浏览区域让宽；点 › 再展开。',
+        action: goLibraryHome,
+        target: 'library-sidebar-toggle',
+        placement: 'right',
+      },
+      {
+        id: 'folder-card',
+        title: '文件夹卡片与右键菜单',
+        description:
+          '每张卡片显示封面、文件夹名、媒体数、左上角「N 标签」、平台角标（X / Pawchive / pixiv）和右上角紫色眼睛（已视觉识别）。点击卡片进入文件夹；右键菜单：打开、在资源管理器中打开、标签（子菜单勾选 / 新建标签并添加）、属性（名称 / 标签 / 媒体数 / 全部文件 / 占用空间 / 路径）、清除视觉标签、恢复默认缩略图。示例文件夹的右键菜单只保留打开示例与属性演示。',
+        action: goLibraryHome,
+        target: 'library-sample-folder',
+        placement: 'bottom',
+      },
+      {
+        id: 'toolbar',
+        title: '顶部工具栏',
+        description:
+          '工具栏从左到右：筛选文件夹名、N 个文件夹、多选、识别、视觉筛选、排序、刷新。刷新会重新扫描当前库根（先显示持久化摘要秒开，再后台增量更新，首次或强制刷新时显示扫描进度）；筛选和排序只影响当前列表，不移动磁盘文件。',
+        action: goLibraryHome,
+        target: 'library-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'multi-select',
+        title: '多选批量操作',
+        description:
+          '点「多选」进入多选模式：勾选文件夹后可「全选 / 取消全选」「添加标签」「移除标签」「清空标签」「识别所选」「清除视觉」或「清空选择」；在示例模式里可以勾选示例文件夹体验交互，批量操作不会改动真实文件。',
+        action: goLibraryHome,
+        target: 'library-select-btn',
+        placement: 'bottom',
+      },
+      {
+        id: 'sample-folder',
+        title: '进入文件夹详情',
+        description:
+          '点击文件夹进入详情。顶部信息条：上一个 / 下一个切换文件夹、文件夹名、已打标签（可点 × 移除）、「标签」按钮（勾选多个标签、新建标签并添加、清空该文件夹标签）；上方还有面包屑与「上一级 / 返回库」。工具栏有媒体数、多选、识别、视觉筛选、清除标签、排序、刷新；有子文件夹时可切「平铺 / 按文件夹」。文件网格每页 120 张。',
+        action: openSampleLibraryFolder,
+        target: 'library-sample-info',
+        placement: 'bottom',
+      },
+      {
+        id: 'sample-toolbar',
+        title: 'WD14 识别与眼睛角标',
+        description:
+          '「识别」会对当前文件夹（含子文件夹）里的图片跑 WD14 视觉识别；多选后按钮变为「识别所选」；识别在后台运行、有进度条、可停止。识别过的文件夹 / 图片会带紫色眼睛角标；「清除标签 / 清除视觉标签」清掉后可重新识别。示例文件都已预置视觉标签，可以直接体验筛选；真实识别需要先在设置里下载 WD14 模型。',
+        action: openSampleLibraryFolder,
+        target: 'library-sample-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'sample-vision',
+        title: '视觉筛选浮窗',
+        description:
+          '点「视觉筛选」打开浮窗：按类别（体型 / 服装 / 发型 / 姿势 / 构图 / 元素 / 道具 / 配饰 / 内容 / 图类 / R18）列出识别出的标签胶囊，可同时选多个并切换「任一 / 同时」（并集 / 交集），显示命中数量并可一键清空；浮窗可拖动标题栏、可折叠、可关闭，位置会记住。在库根首页筛选会直接平铺命中图片（跨文件夹聚合、分页）；在文件夹内筛选则过滤当前文件网格。',
+        action: openSampleVisionPanel,
+        cleanup: closeSampleVisionPanel,
+        target: 'library-vision-panel',
+        placement: 'left',
+      },
+      {
+        id: 'sample-file',
+        title: '图片查看与右键菜单',
+        description:
+          '点击图片打开自研查看器：滚轮缩放、按住拖动平移、左右箭头或方向键切换、Esc 或点击空白关闭；查看器内右键有放大 / 缩小 / 向左旋转 / 向右旋转 / 重置视图。查看图片时右侧固定推文信息条显示作者 / 平台、正文、发布时间（可点开原推），下半部分列出该图的视觉标签——点标签可筛选当前目录，点 × 删除，也可选类别 + 输入中文手动添加；信息条可收起 / 关闭。文件右键：复制图像、复制切割图像（按 设置 → 下载 → 图片切割）、WD14 识别标签、在资源管理器中打开、打开原图、编辑视觉标签、设为文件夹缩略图、删除文件；视频可转 GIF，压缩包有解压 / 打开目录 / 删除。示例文件右键仅作演示。',
+        action: openSampleLibraryFolder,
+        target: 'library-sample-file',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-library',
+        title: '相关设置 · 缩略图缓存与本地库维护',
+        description:
+          '设置 → 工具与数据 → 本地库：缩略图缓存（浏览时自动生成，存于应用数据目录 thumb-cache；可「一键生成缩略图缓存」「清除缩略图缓存」，显示当前缓存大小 / 文件数，清除不影响原文件）；「重新溯源本地库（联网）」在源推文被删时按文件名找回作者 / 链接；「回溯归档站文件名（联网）」按归档站模板批量重命名旧文件；「批量生成视频封面」用系统 ffmpeg 取首帧（约 0.15 秒 / 个，未安装则回退在线封面）。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-library',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-wd14',
+        title: '相关设置 · WD14 视觉识别',
+        description:
+          '设置 → 工具与数据 → 视觉识别（WD14）：引擎可选内置 CPU（开箱即用，无需 Python）或外挂 Python（GPU，进阶）；选择模型并点「下载模型」，显示「已就绪 / 未下载」；可改模型目录、外挂模式的 Python / 脚本 / CUDA 库目录并「一键安装依赖」；「每篇取图数」影响 fig-memo / moeyo 文章级视觉识别（1 张 / 5 张 / 全量）；「释放模型 / 停止进程」可手动卸载，内置模型空闲 5 分钟也会自动卸载。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-wd14',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-split',
+        title: '相关设置 · 图片切割',
+        description:
+          '本地库图片右键的「复制切割图像」也使用这里的预设：切割方向（左右切竖条 / 上下切横条）、切割条数（2~20，默认 4）；打开「附带作者 / 原帖信息」后，除 N 张图外还会把作者 / 原文链接以文本一并写入剪贴板，粘贴即 N 张图。',
+        route: 'settings',
+        settingsTab: 'download',
+        target: 'settings-split',
+        placement: 'bottom',
+      },
+      {
+        id: 'finish',
+        title: '本地库要点回顾',
+        description:
+          '本地库 = 浏览与整理已下载内容：默认库根是下载目录，可加外部库根；左侧标签树管理分类，文件夹卡片可多选批量操作与右键打标签；进入文件夹后可查看图片 / 视频 / GIF、用 WD14 识别与视觉筛选、在查看器右侧看推文信息与编辑视觉标签；缩略图缓存、溯源、归档站文件名与视频封面在 设置 → 工具与数据 → 本地库，WD14 模型在 设置 → 工具与数据 → 视觉识别（WD14），图片切割预设在 设置 → 下载 → 图片切割。示例文件夹只用于演示，真实内容到来后会自动隐藏。',
+        route: 'library',
+      },
+    ],
+  },
+  {
+    id: 'figmemo-moeyo',
+    sectionId: 'figmemo-moeyo',
+    title: 'fig-memo 与 moeyo：列表、标签树、详情与 hpoi 关联',
+    description:
+      '两个评测文章站布局和操作高度类似：以 fig-memo 为主讲列表、标签树、视觉识别与详情，最后看 moeyo 的差异',
+    steps: [
+      {
+        id: 'figmemo-list',
+        title: '列表页 · 筛选与卡片',
+        description:
+          '进入 fig-memo 列表：顶部工具栏从左到右是 分类下拉、厂商选择、年份下拉、只看收藏（心形）、搜索标题、篇数、排序（日期新→旧 / 旧→新、Hpoi 评分高→低 / 低→高）、刷新（重新拉取站点文章列表，不是检查订阅）；每页 60 篇，底部分页器可跳页。列表始终显示站点全部文章，不局限于已订阅分类。卡片显示封面、标题、日期、首个分类、图片数；右下角角标：已下载（蓝勾）、已收藏（红心）、已打标签（标签图标）、已视觉识别（紫色眼睛），另有 ★ Hpoi 评分。',
+        route: 'figmemo',
+        target: 'figmemo-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'figmemo-sidebar',
+        title: 'fig-memo · 左侧标签树',
+        description:
+          '左侧竖条按钮可折叠 / 展开标签树（‹ 收起、› 展开）。面板顶部有「全部」「未打标签」「新建标签」「多标签」；开启「多标签」后可多选标签并用「交集 / 并集」切换规则，底部已选标签胶囊可逐个 × 移除。多级标签树：点标签只看包含它（含子标签）的文章；悬停「⋯」可新建子标签 / 重命名 / 移动到…（改父级）/ 删除（子标签一起删，不影响文章）；分类 / 厂商 / 年份 / 姿势·发型·体型等由站点数据自动生成，也可手动打标签；顶部的分类 / 厂商 / 年份下拉就是快捷筛选。moeyo 没有左侧标签树，只用顶部分类 + 年份下拉。',
+        action: ensureFigmemoSidebar,
+        target: 'figmemo-tag-sidebar',
+        placement: 'right',
+      },
+      {
+        id: 'figmemo-card',
+        title: 'fig-memo · 卡片与封面右键',
+        description:
+          '点击卡片进入文章详情。封面右键菜单：复制图像、复制切割图像（按 设置 → 下载 → 图片切割 的预设）、WD14 识别标签、打开原网页 / 复制原网页、打开文章；本地已下载的封面还会多「打开本地储存位置」。moeyo 卡片布局与右键菜单完全一致，只是没有「已打标签 / 已视觉识别」角标和 Hpoi 评分。',
+        target: 'figmemo-article-card',
+        placement: 'bottom',
+      },
+      {
+        id: 'figmemo-vision',
+        title: 'fig-memo · 视觉识别与筛选',
+        description:
+          '右下角两枚悬浮圆钮：⚡ 对当前筛选出的文章跑 WD14 视觉识别（后台运行、显示进度、可点停止，处理完卡片出现紫色眼睛角标）；⚙ 展开 / 收起「视觉标签」筛选面板，可切换「任一（并集）/ 同时（交集）」、点标签胶囊筛选、查看已识别篇数、一键清空。视觉标签也能在文章详情右下角眼睛按钮里手动增删。模型 / 引擎 / 每篇取图数在 设置 → 工具与数据 → 视觉识别（WD14）。moeyo 没有这套视觉标签功能。',
+        target: 'figmemo-vision-tools',
+        placement: 'left',
+      },
+      {
+        id: 'figmemo-detail',
+        title: '详情页 · 顶部、图片与正文',
+        description:
+          '进入文章详情：顶部 返回 / 上一篇 / 下一篇（空格键也可下一篇）/ 当前序号 / 在原站打开。文章头部显示标题、发布时间、分类标签、文章标签（姿势 / 发型 / 体型等）以及「N 张图 · 已下载 / 未下载」。图片网格里已下载的优先用本地缩略图（点开大图预览），远程图经本地代理并带站点 Referer；图片右键：复制图像、复制切割图像、WD14 识别标签、打开原网页 / 复制原网页、保存到本地。正文保留原站格式，选中文字右键可复制 / 搜索等。moeyo 正文里指向其他 moeyo 文章的链接会在 app 内直接打开。',
+        action: openFirstFigmemoArticle,
+        target: 'figmemo-detail-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'figmemo-hpoi',
+        title: 'hpoi 匹配浮窗（两站共用）',
+        description:
+          '右上角 Hpoi 匹配浮窗（仅部分分类显示）：打开详情后自动按标题 / 正文匹配 hpoi 候选并默认关联第一条；已关联时显示 hpoi 封面、名称、厂商、比例、评分、评论数和标签，可点「在 Hpoi 打开」「解除关联」「重新检索」；候选不对或未匹配时可手动输入 hpoi 链接或词条 ID。moeyo 会先从正文提取「発売元 / 商品名 / 比例」再搜索，匹配更准。',
+        action: openFirstFigmemoArticle,
+        target: 'hpoi-match-panel',
+        placement: 'left',
+      },
+      {
+        id: 'figmemo-actions',
+        title: '详情页 · 右下角浮动操作',
+        description:
+          'fig-memo 详情右下角：文章标签按钮（打开浮窗，按姿势 / 发型 / 体型等分组点选，支持「＋自定义」输入、底部新建分类，带已选标签数角标）、视觉标签眼睛按钮（查看模型识别结果，可 × 删除，也可选类别 + 输入中文手动添加）、收藏（红心）、返回列表（从其他页面跳进来时显示）、保存该文章（下载全部图片到本地，按 fig-memo/<日期 标题> 建目录）、hpoi 词条按钮（已关联时显示，点击在 app 内打开词条）。moeyo 详情右下角只有 收藏 / 返回列表 / 保存该文章 / hpoi 词条按钮，没有文章标签和视觉标签按钮。',
+        action: openFirstFigmemoArticle,
+        target: 'figmemo-floating-actions',
+        placement: 'left',
+      },
+      {
+        id: 'moeyo-list',
+        title: 'moeyo · 列表页差异',
+        description:
+          '切到 moeyo：列表布局与 fig-memo 一致——顶部分类下拉、年份下拉、只看收藏、搜索标题、篇数、排序（只有日期新→旧 / 旧→新）、刷新；没有厂商筛选、没有左侧标签树、没有视觉识别与文章标签，卡片右下角只有已下载（蓝勾）与已收藏（红心）。',
+        route: 'moeyo',
+        target: 'moeyo-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'moeyo-detail',
+        title: 'moeyo · 详情页与同词条跳转',
+        description:
+          '点击卡片进入 moeyo 详情：顶部同样是 返回 / 上一篇 / 下一篇（空格）/ 序号 / 在原站打开；若关联了 hpoi 词条且 fig-memo 也有同一词条的文章，顶部会多出「在 fig-memo 查看」，一键跳到同款手办文章（带返回列表）。正文会提取「発売元 / 商品名 / 比例」供 hpoi 搜索；正文内指回 moeyo 的链接会在 app 内打开；图片 / 正文右键菜单、Hpoi 匹配浮窗、右下角 收藏 / 返回列表 / 保存该文章（按 moeyo/<日期 标题> 建目录）/ hpoi 词条按钮 与 fig-memo 一致。',
+        action: openFirstMoeyoArticle,
+        target: 'moeyo-detail-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'moeyo-timeline',
+        title: 'moeyo · 进时间流的分类',
+        description:
+          '设置 → 站点 → moeyo 的「进时间流的分类」决定哪些 moeyo 新文章作为「记事」进入时间流（全不勾 = moeyo 不进时间流，但仍可在 moeyo 页单独浏览）；fig-memo / moeyo 的新文章都会进时间流，在时间流里按站点分类筛选并点「查看正文」可跳到详情。fig-memo 的「重建标签树」也在 设置 → 站点 → fig-memo 一节底部。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-moeyo-timeline',
+        placement: 'bottom',
+      },
+      {
+        id: 'finish',
+        title: '两站差异回顾',
+        description:
+          '共同点：默认关闭需启用、建库 / 刷新 / 每 24 小时自动检查、分类订阅、只看收藏、封面与详情右键、hpoi 匹配、保存文章、图片经本地代理加载。差异：fig-memo 有左侧多级标签树（分类 / 厂商 / 年份 + 手动文章标签）、多标签交集 / 并集、Hpoi 评分排序、文章标签、WD14 视觉识别与筛选、已打标签 / 已视觉识别角标、重建标签树；moeyo 只有分类 + 年份筛选与日期排序，无厂商 / 无标签树 / 无文章标签 / 无视觉标签，有「进时间流的分类」、同词条「在 fig-memo 查看」，并提取发售元 / 商品名 / 比例用于 hpoi 搜索。',
+        route: 'figmemo',
+      },
+    ],
+  },
+  {
+    id: 'hpoi',
+    sectionId: 'hpoi',
+    title: 'HPOI 情报：搜索、情报、相册、收藏与登录',
+    description:
+      '从 hpoi 页面结构讲起：搜索、情报流、词条详情与浮动按钮、相册、收藏，再回到设置里的时间流分类、登录与离线索引',
+    steps: [
+      {
+        id: 'home',
+        title: 'HPOI 页面与搜索',
+        description:
+          'HPOI 是一个中文手办模型资料库与社区网站。页面顶部是搜索栏，可搜 词条 / 厂商 / 系列 / 作品 / 角色 / 原型：优先查本地离线索引，本地无结果会自动回退在线搜索并提示；未安装离线索引时搜索走在线，较慢且可能被限流。下方三个标签页：情报 / 相册 / 收藏。未登录可看公开内容，但会缺少 R18 内容以及部分收藏相关功能。',
+        route: 'intel',
+        action: ensureHpoiHome,
+        target: 'hpoi-search',
+        placement: 'bottom',
+      },
+      {
+        id: 'tabs',
+        title: '三个标签页与情报筛选',
+        description:
+          '「情报」标签页：分类下拉可选 手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型；情报类型可选 全部 / 制作决定 / 官图更新 / 预定时间 / 出荷时间 / 出荷延期 / 再版确定；右侧「刷新」会刷新当前列表并回溯时间流缓存（不足 30 天时补齐）。「相册」看手办相册与 GK/DIY 相册；「收藏」看已收藏的词条与实体。',
+        action: ensureHpoiHome,
+        target: 'hpoi-tabs',
+        placement: 'bottom',
+      },
+      {
+        id: 'intel-list',
+        title: '情报流条目',
+        description:
+          '每条情报显示事件标签（制作决定 / 官图更新 / 预定 / 出荷 / 延期 / 再版）、相对时间、标题 / 词条名与分类标签；点击条目进入 hpoi 词条详情；滚动到底自动加载更多。未登录时部分 R18 情报 / 内容会看不到。',
+        action: ensureHpoiHome,
+        target: 'hpoi-intel-list',
+        placement: 'top',
+      },
+      {
+        id: 'detail',
+        title: '词条详情',
+        description:
+          '词条详情顶部：返回 / 返回主页 / 在浏览器打开。正文贴近 hpoi 网页端：大图 + 信息表 + 进程 + 商品介绍 + 图集 + 实物图 + 相关相册 + 评论；还会列出关联的 moeyo / fig-memo 文章（一篇直接跳转，多篇进入选择列表）；相关相册可点开；厂商 / 作品 / 角色等引用可点进实体页。',
+        action: openFirstHpoiIntel,
+        target: 'hpoi-detail-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'detail-float',
+        title: '词条详情 · 收藏与下载图片',
+        description:
+          '详情页右下角两个浮动按钮：心形「收藏」（收藏后可在收藏页按类别查看，并联动时间流的「只看收藏相关」）和「下载图片到本地」（把词条图片加入下载队列，保存到 保存目录/hpoi/<标题>/）。',
+        action: openFirstHpoiIntel,
+        target: 'hpoi-detail-float',
+        placement: 'left',
+      },
+      {
+        id: 'album',
+        title: '相册',
+        description:
+          '切到「相册」标签页：顶部是分类按钮——相册组（手办 / 动漫模型 / Doll娃娃 / 真实模型 / 毛绒布偶）与 GK / DIY 组（原创作品 / 灰模上色 / 改造 / 翻新修复）；右侧「刷新」；提示登录后可访问 R18。卡片显示封面、图片数、R18 标与作者，滚动到底加载更多；点击进入相册详情。',
+        action: openHpoiAlbumTab,
+        target: 'hpoi-album-filters',
+        placement: 'bottom',
+      },
+      {
+        id: 'album-detail',
+        title: '相册详情',
+        description:
+          '相册详情顶部：返回 / 返回主页 / 在浏览器打开；显示标题、浏览数、时间、R18 标记与作者（可点主页）；右侧「关联条目」可点进 hpoi 词条；正文下方有 ExHobby 实物图（可点「更多」）、正文与图片网格（正文无图时取 ExHobby 首图作封面）；右下角可「下载相册图片」到本地。',
+        action: openFirstHpoiAlbum,
+        target: 'hpoi-album-detail-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'fav',
+        title: '收藏',
+        description:
+          '「收藏」标签页按 周边 / 角色 / 作品 / 系列 / 原型 / 厂商 分组展示已收藏内容（词条、相册或实体卡片点心形即可收藏/取消）。收藏列表依赖离线索引解析：有收藏但不在离线索引里时会提示先更新词条库。时间流的「只看收藏相关」也会用到这里的收藏。',
+        action: openHpoiFavTab,
+        target: 'hpoi-fav-pane',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-timeline',
+        title: '相关设置 · 启用与进时间流分类',
+        description:
+          '设置 → 站点 → hpoi：打开「启用 hpoi 情报」后左侧栏出现 hpoi 入口，时间流也会纳入 hpoi 情报；「进时间流的分类」可勾选 手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型（都不勾 = 时间流不显示 hpoi，但仍可在 hpoi 页面单独浏览）；打开「只看收藏相关」后，时间流只保留已收藏词条，或其关联厂商 / 作品 / 角色有新情报的条目。',
+        route: 'settings',
+        settingsTab: 'sites',
+        target: 'settings-hpoi-timeline',
+        placement: 'bottom',
+      },
+      {
+        id: 'settings-login',
+        title: '相关设置 · 登录 hpoi（建议登录）',
+        description:
+          '在设置 → 站点 → hpoi 的登录区域用「手机号 / 邮箱 + 密码」登录；不登录 hpoi 会缺少 R18 内容以及部分收藏相关功能，建议登录后使用。已登录时会显示账号名和「退出」按钮，登录态只保存在本机。',
+        target: 'settings-hpoi-login',
+        placement: 'top',
+      },
+      {
+        id: 'settings-index',
+        title: '相关设置 · 离线索引',
+        description:
+          '离线索引让 hpoi 搜索秒开，并支持按厂商 / 年份 / 角色筛选与收藏解析。这里显示已安装索引数量（手办 / 厂商 / 作品 / 角色）；「导入索引包…」选择 GitHub Release 的「hpoi 种子」.zip 附件；「打开索引目录」查看本地文件；「更新词条库（增量）」在已有索引时同步新词条。未安装时搜索走在线，较慢且可能被限流；hpoi 情报为只读流并已限速缓存，请勿高频请求。',
+        target: 'settings-hpoi-index',
+        placement: 'top',
+      },
+      {
+        id: 'finish',
+        title: 'HPOI 要点回顾',
+        description:
+          '三个标签页：情报 / 相册 / 收藏；顶部搜索离线索引优先、无结果回退在线；情报按分类与事件类型筛选，点条目看词条详情（信息表 / 图集 / 实物 / 相关相册 / 关联 moeyo·fig-memo / 评论）；详情右下角可收藏与下载图片；相册支持分类与 R18（登录后）；设置 → 站点 → hpoi 里管理启用、进时间流分类、只看收藏相关、登录与离线索引。时间流里的 hpoi 情报卡片可点「查看正文」直接跳回词条详情。',
+        route: 'intel',
+      },
+    ],
+  },
+  {
+    id: 'launcher',
+    sectionId: 'launcher',
+    title: '启动器：启动项、标签树与多库',
+    description:
+      '启动器把常用程序 / 快捷方式 / 文件夹收进侧栏：搜索、添加、拖拽、标签树、多库管理',
+    steps: [
+      {
+        id: 'launcher-toolbar',
+        title: '启动器是什么 · 搜索与添加',
+        description:
+          '启动器把常用的 exe / 快捷方式（.lnk、.url）/ 文件夹集中到侧栏：单击选中、双击启动。顶部搜索框可按名称或标签过滤，右侧显示数量；「添加应用」可一次选多个 exe / 快捷方式，「添加文件夹」选择目录；也可以直接把 exe / 快捷方式 / 文件夹拖进页面，把图片拖到卡片上可设为图标。新用户空启动器会显示带「示例」标记的启动项与示例标签，添加真实启动项后自动隐藏。',
+        route: 'launcher',
+        target: 'launcher-toolbar',
+        placement: 'bottom',
+      },
+      {
+        id: 'launcher-libraries',
+        title: '启动器库切换与管理',
+        description:
+          '左侧标签树顶部的下拉切换启动器库；右侧齿轮打开「管理启动器库」：可改库名、删除库（至少保留一个）、在下方输入名称新建库（如 项目 / 游戏）。每个库的启动项和标签相互独立；删除库只删除配置，不会删除磁盘里的文件。',
+        target: 'launcher-library-switcher',
+        placement: 'right',
+      },
+      {
+        id: 'launcher-tags',
+        title: '左侧标签树',
+        description:
+          '标签树与本地库风格一致：全部 / 未打标签 / 自定义标签（支持多级）；底部「新建标签」；标签行菜单可新建子标签 / 重命名 / 删除（删除标签只解除关联，不删启动项）。点标签筛选启动项并显示数量；可以把启动项拖到某个标签上直接归类；拖动标签可调整顺序、拖到另一标签上变成子标签、拖到「拖到这里移到根级」移回顶层；标签树与内容之间的竖条按钮可折叠 / 展开。',
+        target: 'launcher-tag-sidebar',
+        placement: 'right',
+      },
+      {
+        id: 'launcher-entries',
+        title: '启动项卡片与右键',
+        description:
+          '每张卡片显示图标、名称和最多 3 个标签胶囊。单击选中（蓝色描边），双击启动；卡片右键菜单：启动、在资源管理器中显示、编辑（名称 / 标签 / 图标等）、删除；拖动卡片可排序。示例启动项只用于演示，双击 / 右键只会提示不会真的执行。',
+        target: 'launcher-entry-card',
+        placement: 'bottom',
+      },
+    ],
+  },
+  {
+    id: 'interface',
+    sectionId: 'appearance',
+    title: '界面、侧栏与主题',
+    description:
+      '侧栏自定义、仅显示图标、设置二级导航、界面主题与应用常用设置',
+    steps: [
+      {
+        id: 'sidebar',
+        title: '侧栏自定义',
+        description:
+          '设置 → 常规 → 侧栏：「仅显示图标」开启后侧栏变窄、只留图标（悬停显示名称）；点「编辑侧边栏」可调整页面顺序与显示 / 隐藏（X主页 / Pawchive / 本地库 / 启动器 / 统计 / fig-memo / moeyo / hpoi / pixiv 可隐藏；时间流 / 订阅 / 下载管理 / 设置 / 关于 常显不可隐藏），隐藏当前所在页面会自动跳回时间流。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-sidebar',
+        placement: 'bottom',
+      },
+      {
+        id: 'sidebar-modal',
+        title: '编辑侧边栏',
+        description:
+          '弹窗里每一行是一个页面：用上下箭头调整顺序，开关控制显示 / 隐藏，右侧标注「显示 / 已隐藏 / 常显」。只有可隐藏页面能关掉开关；确认后立即生效。',
+        action: openSettingsSidebarModal,
+        cleanup: closeSettingsSidebarModal,
+        target: 'settings-sidebar-modal',
+        placement: 'right',
+      },
+      {
+        id: 'settings-nav',
+        title: '设置二级导航与可折叠面板',
+        description:
+          '设置页左侧二级导航分为 常规 / 下载 / 站点 / 工具与数据，点击即切换右侧内容（引导会自动帮你切分组）。本地库、fig-memo、启动器的左侧标签树都有竖条折叠按钮（‹ 折叠、› 展开）；视觉筛选等浮窗可拖动标题栏、可折叠、可关闭，位置会记住。',
+        target: 'settings-tab-general',
+        placement: 'right',
+      },
+      {
+        id: 'theme',
+        title: '界面主题',
+        description:
+          '设置 → 常规 → 应用 → 界面主题：可选 浅色（默认）/ 深色 / 跟随主题。浅色 / 深色点击立即生效、无需重启；跟随主题会随系统深色模式实时切换。深色模式使用低对比蓝灰配色，并同步适配设置、时间流、本地库等自定义页面。',
+        target: 'settings-theme',
+        placement: 'bottom',
+      },
+      {
+        id: 'app-extra',
+        title: '应用常用设置',
+        description:
+          '同一区域还有：关闭窗口时（最小化到托盘 / 退出 / 每次询问）、记住关闭选择（关闭后不再弹询问）、开机自启动（方便订阅自动检查）、记录日志文件与「打开日志文件夹」（出问题时再开）。这些设置会随「用户数据备份 / 全量迁移」一起保存。',
+        target: 'settings-app-extra',
+        placement: 'bottom',
+      },
+    ],
+  },
+  {
+    id: 'data',
+    sectionId: 'data',
+    title: '数据与备份：用户数据备份与全量迁移',
+    description:
+      '区分「用户数据备份 zip」与「全量迁移 .pspider」，并说明数据目录与导入注意事项',
+    steps: [
+      {
+        id: 'backup',
+        title: '用户数据备份与订阅导出',
+        description:
+          '设置 → 工具与数据 → 订阅与数据：「导出订阅 / 导入订阅」只处理订阅 JSON（追加式，已存在自动跳过）；「导出用户数据」生成 zip，包含设置、应用状态、订阅、本地库标签与库根、启动器、fig-memo / moeyo 标签与收藏、转贴记录、hpoi 收藏等（不含下载历史与站点缓存，体积小）；「导入用户数据」恢复后需要重启，原文件会自动保留为 *.pre-import 备份。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-backup',
+        placement: 'bottom',
+      },
+      {
+        id: 'full-sync',
+        title: '全量迁移（换电脑）',
+        description:
+          '换电脑或重装前用「导出全部数据」生成 .pspider 数据包（含下载历史、溯源、视觉标签、库分类与封面、订阅、启动器等，不含 Cookie 和日志）；新电脑点「导入数据（增量）」选择数据包：导入只做并集、冲突以本机为准、可重复执行，会自动把旧保存路径映射到当前下载目录并重建 history.db，完成后需重启，原文件保留为 *.bak-import-* 备份。',
+        target: 'settings-full-sync',
+        placement: 'bottom',
+      },
+      {
+        id: 'finish',
+        title: '数据与备份要点',
+        description:
+          '程序数据都在 %APPDATA%\\p-spider。只备份设置 / 订阅 / 标签 / 收藏用「用户数据备份 zip」；要连同下载历史 / 视觉标签 / 库分类封面一起搬到新电脑用「全量迁移 .pspider」。Cookie、登录态和日志不在备份包里，换机后需要重新登录 X / pixiv / hpoi；hpoi 离线索引也在 设置 → 站点 → hpoi 里单独导入 / 更新；下载的图片 / 视频文件本身还是放在你设置的保存目录里，需要单独拷贝。',
+      },
+    ],
+  },
+  {
+    id: 'spectator',
+    sectionId: 'spectator',
+    title: '超级旁观者模式',
+    description: '定位到设置 → 常规 → 应用 → 超级旁观者模式',
+    steps: [
+      {
+        id: 'spectator-switch',
+        title: '只浏览、不自动下载',
+        description:
+          '设置 → 常规 → 应用 → 超级旁观者模式。开启后不进行任何「自动」下载：订阅检查、fig-memo / moeyo 追新只更新列表与时间流，不保存到本地；侧栏主色会变成粉色提醒。手动保存文章、手动建库、手动下载仍可正常使用；关闭开关即恢复自动下载。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-spectator',
+        placement: 'bottom',
+      },
+    ],
+  },
+  {
+    id: 'image-search',
+    sectionId: 'image-search',
+    title: '以图搜图',
+    description: '定位到设置 → 工具与数据 → 以图搜图',
+    steps: [
+      {
+        id: 'image-search-setting',
+        title: '资源管理器右键以图搜图',
+        description:
+          '在 Windows 资源管理器里右键图片文件 →「用 P-Spider 以图搜图」（Win11 在「显示更多选项」里），会调用 Google Lens：本地图先上传取公开地址再打开结果页。设置 → 工具与数据 → 以图搜图：当前搜索引擎 Google Lens；「资源管理器右键」开关默认开启，点「去除右键菜单」后今后启动不再自动注册，需要时再打开开关即可恢复；如果右键菜单没出现，先确认开关已开启并重启资源管理器或重新启动应用。',
+        route: 'settings',
+        settingsTab: 'tools',
+        target: 'settings-image-search',
+        placement: 'bottom',
+      },
+    ],
+  },
+  {
+    id: 'builtin-proxy',
+    sectionId: 'proxy',
+    title: '内置代理（Clash 订阅）',
+    description: '定位到设置 → 常规 → 代理 → 内置代理',
+    steps: [
+      {
+        id: 'builtin-proxy-block',
+        title: '使用内置代理',
+        description:
+          '如果不想另装代理软件：先点「安装内核」，再填入 Clash 订阅链接并打开「启用」。启用后应用所有请求走内置 mihomo 核心的本地端口，可在这里选择节点和测速；手动修改上面的代理设置会自动关闭内置代理。本机没有 IPv6 时会自动过滤 IPv6-only 节点。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-builtin-proxy',
+        placement: 'bottom',
+      },
+    ],
+  },
+];
+
+export function getRealGuideTour(id: string | null): RealGuideTour | null {
+  if (!id) return null;
+  return REAL_GUIDE_TOURS.find((t) => t.id === id) ?? null;
+}
+
+/** 解析本次要播放的步骤（按 when() 过滤，在引导开始时求值一次） */
+export function resolveRealGuideSteps(tour: RealGuideTour): RealGuideStep[] {
+  return tour.steps.filter((step) => {
+    if (!step.when) return true;
+    try {
+      return step.when();
+    } catch {
+      return true;
+    }
+  });
+}

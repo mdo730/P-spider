@@ -1,12 +1,13 @@
 // 本地流式媒体代理：把远程媒体（如 video.twimg.com）经「应用代理」转发给 WebView。
 // WebView 的 <video> 不走应用代理，直连常被墙；这里起一个仅监听 127.0.0.1 的小 HTTP 服务，
 // 透传 Range 请求头 → 支持边下边播 / 拖动进度。
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use percent_encoding::percent_decode_str;
 use tiny_http::{Header, Response, Server, StatusCode};
@@ -16,6 +17,81 @@ static PORT: OnceLock<u16> = OnceLock::new();
 static LOCAL_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
+
+/// 走过代理失败、改直连成功的主机：一段时间内该主机优先直连，避免同站点每张图都先等代理失败
+/// （例如内置代理/Mihomo 将某站点路由到异常节点时，直连反而可用）。
+static PROXY_BYPASS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+const PROXY_BYPASS_TTL: Duration = Duration::from_secs(30 * 60);
+
+fn url_host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default()
+}
+
+fn is_proxy_bypassed(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let map = PROXY_BYPASS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.get(host)
+        .map(|t| t.elapsed() < PROXY_BYPASS_TTL)
+        .unwrap_or(false)
+}
+
+fn set_proxy_bypassed(host: &str, bypassed: bool) {
+    if host.is_empty() {
+        return;
+    }
+    let mut map = PROXY_BYPASS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if bypassed {
+        map.insert(host.to_string(), Instant::now());
+    } else {
+        map.remove(host);
+    }
+}
+
+fn build_media_client(proxy: &str) -> Result<reqwest::blocking::Client, String> {
+    let mut cb = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60 * 60));
+    if proxy.is_empty() {
+        // 直连：显式 no_proxy，避免回退时又走系统/环境变量代理
+        cb = cb.no_proxy();
+    } else {
+        let p = reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?;
+        cb = cb.proxy(p);
+    }
+    cb.build().map_err(|e| e.to_string())
+}
+
+fn send_media_request(
+    target: &str,
+    referer: &str,
+    range: Option<&str>,
+    proxy: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    let client = build_media_client(proxy)?;
+    let mut r = client
+        .get(target)
+        .header("User-Agent", UA)
+        .header("Referer", referer)
+        .header(
+            "Accept",
+            "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        );
+    if let Some(rg) = range {
+        r = r.header("Range", rg);
+    }
+    r.send().map_err(|e| e.to_string())
+}
 
 /// 初始化本地文件服务白名单根目录（仅允许该目录下的文件被 serve_local 读取）
 pub fn init_local_root(root: PathBuf) {
@@ -151,23 +227,61 @@ fn handle(req: tiny_http::Request) -> Result<(), String> {
         .find(|h| h.field.equiv("Range"))
         .map(|h| h.value.as_str().to_string());
 
-    let mut cb = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(60 * 60));
-    if !proxy.is_empty() {
-        let p = reqwest::Proxy::all(&proxy).map_err(|e| e.to_string())?;
-        cb = cb.proxy(p);
+    let host = url_host(&target);
+    let has_proxy = !proxy.is_empty();
+    let bypassed = has_proxy && is_proxy_bypassed(&host);
+    // 尝试顺序：被标记直连的主机先直连；其余先代理，代理失败（连接/TLS 握手等）再回退直连。
+    let mut attempts: Vec<(&str, bool)> = Vec::new();
+    if has_proxy {
+        if bypassed {
+            attempts.push(("", false));
+            attempts.push((proxy.as_str(), true));
+        } else {
+            attempts.push((proxy.as_str(), true));
+            attempts.push(("", false));
+        }
+    } else {
+        attempts.push(("", false));
     }
-    let client = cb.build().map_err(|e| e.to_string())?;
-
-    let mut r = client
-        .get(&target)
-        .header("User-Agent", UA)
-        .header("Referer", referer);
-    if let Some(rg) = range {
-        r = r.header("Range", rg);
+    let mut resp_opt = None;
+    let mut errors: Vec<String> = Vec::new();
+    for (addr, used_proxy) in attempts {
+        match send_media_request(&target, &referer, range.as_deref(), addr) {
+            Ok(resp) => {
+                if has_proxy {
+                    if !used_proxy {
+                        // 代理失败后直连成功（或直连标记仍有效）：记住该主机改走直连
+                        if !bypassed {
+                            set_proxy_bypassed(&host, true);
+                        }
+                    } else if bypassed {
+                        // 直连失败后代理恢复成功：取消直连标记
+                        set_proxy_bypassed(&host, false);
+                    }
+                }
+                resp_opt = Some(resp);
+                break;
+            }
+            Err(e) => {
+                errors.push(format!(
+                    "{}失败：{e}",
+                    if used_proxy { "代理" } else { "直连" }
+                ));
+                if has_proxy && !used_proxy && bypassed {
+                    // 直连标记失效：下次重新优先代理
+                    set_proxy_bypassed(&host, false);
+                }
+            }
+        }
     }
-    let resp = r.send().map_err(|e| e.to_string())?;
+    let resp = match resp_opt {
+        Some(r) => r,
+        None => {
+            let msg = format!("拉取媒体失败：{}", errors.join("；"));
+            let _ = req.respond(Response::from_string(msg).with_status_code(502));
+            return Ok(());
+        }
+    };
     let code = resp.status().as_u16();
 
     let mut out = Response::empty(StatusCode::from(code));

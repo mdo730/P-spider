@@ -1,6 +1,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_library;
+mod library_merge;
 mod backup;
 mod full_sync;
 mod fsutil;
@@ -228,6 +230,14 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+          agent_library::agent_library_folders,
+          agent_library::agent_library_folder_action,
+          library_merge::agent_library_merge_plan,
+          library_merge::agent_library_merge_apply,
+          library_merge::agent_library_download_dir,
+          library_merge::agent_library_route_snapshot,
+          library_merge::agent_library_history_paths,
+          hist_db::hist_author_folders,
           network::network_fetch,
           network::network_get_system_proxy_url,
           network::set_auto_start,

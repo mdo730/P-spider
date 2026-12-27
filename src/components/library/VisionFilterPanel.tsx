@@ -22,6 +22,8 @@ interface Props {
   onClear: () => void;
   subtitle?: string;
   emptyText?: string;
+  /** 真机引导锚点（可选） */
+  anchor?: string;
 }
 
 const POS_KEY = 'vision-filter-panel-pos';
@@ -61,6 +63,7 @@ export const VisionFilterPanel: React.FC<Props> = ({
   onClear,
   subtitle,
   emptyText,
+  anchor,
 }) => {
   const [pos, setPos] = useState(loadPos);
   const [collapsed, setCollapsed] = useState(false);
@@ -101,6 +104,7 @@ export const VisionFilterPanel: React.FC<Props> = ({
 
   return (
     <div
+      data-guide={anchor}
       className="fixed z-40 w-[19rem] rounded-md border border-app-border-2 bg-app-white/95 shadow-2xl backdrop-blur"
       style={{ left: pos.x, top: pos.y }}
     >

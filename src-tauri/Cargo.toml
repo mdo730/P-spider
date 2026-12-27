@@ -1,6 +1,6 @@
 [package]
 name = "p-spider"
-version = "1.9.0"
+version = "1.9.3"
 description = "A spider for P"
 authors = ["you"]
 license = ""
@@ -37,6 +37,7 @@ image = { version = "0.24", default-features = false, features = ["jpeg", "png",
 ort = { version = "2.0.0-rc.13", features = ["download-binaries"] }
 # hpoi 离线索引：SQLite（首次从 JSON 建库，之后按需查询，JS 不再常驻 77MB）
 rusqlite = { version = "0.31", features = ["bundled"] }
+sha2 = "0.10"
 # hpoi 归一化（NFKC 等），与前端 normHpoi 对齐
 unicode-normalization = "0.1"
 # 用户数据备份：导出/导入 zip（仅 deflate，避免引入 bzip2/zstd 等 C 依赖）
@@ -48,6 +49,7 @@ zip = { version = "0.6", default-features = false, features = ["deflate"] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.51.1", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 # 把切割图以「文件列表」写入剪贴板（粘贴得 N 张图）
 clipboard-win = "5"
 # 打开外部链接并把浏览器窗口提到最前（以图搜图：app 不在前台时也要能看见结果）

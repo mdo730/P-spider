@@ -1,7 +1,7 @@
 import { fs, path } from '@tauri-apps/api';
 import dayjs from 'dayjs';
+import { nanoid } from 'nanoid';
 import MediaType from '../enums/MediaType';
-import { request } from '../ipc/network';
 import { PlatformMedia, PlatformPost } from '../platforms';
 import { useDownloadStore } from '../stores/download';
 import { useFigmemoTagsStore } from '../stores/figmemo-tags';
@@ -9,8 +9,10 @@ import { useSettingsStore } from '../stores/settings';
 import { getMediaKind, isMediaFile, mapLimit } from '../utils/library';
 import { unicodeFilenamify } from '../utils/unicode';
 import { isSpectatorOn } from '../utils/spectator';
+import { EventEmitter } from '../utils/event';
 import { HpoiMatch } from './hpoi';
 import { FIGMEMO_MANUFACTURER_ALIAS } from './figmemo-manufacturer-alias';
+import { createSiteJsonGetter } from './site-json-fetch';
 
 // 内置种子（hpoi 绑定 / 文章元数据 / 站点缓存）改为按需动态加载：
 // 只在使用 figmemo 数据时才 import，避免启动即加载。
@@ -35,10 +37,12 @@ let HPOI_SEED: Record<
   }
 > = {};
 
-let seedsLoaded = false;
-async function ensureSeeds(): Promise<void> {
-  if (seedsLoaded) return;
-  seedsLoaded = true;
+let seedsReady: Promise<void> | undefined;
+function ensureSeeds(): Promise<void> {
+  return (seedsReady ??= loadSeeds());
+}
+
+async function loadSeeds(): Promise<void> {
   try {
     HPOI_SEED = (await import('../data/hpoi-matches.json'))
       .default as unknown as typeof HPOI_SEED;
@@ -79,6 +83,16 @@ function resolveHpoi(
   if (meta?.hpoiRemoved) return undefined;
   return seedHpoi(postId);
 }
+
+export interface FigmemoHpoiState {
+  hpoi?: HpoiMatch;
+  hpoiRemoved: boolean;
+}
+
+export const onFigmemoHpoiChanged = new EventEmitter<{
+  postId: string;
+  match: FigmemoHpoiState;
+}>();
 
 let _log: ICategoriedLogger;
 
@@ -159,21 +173,11 @@ export function figmemoRelDir(title: string, date?: string): string {
   return `${FIGMEMO_AUTHOR}/${`${prefix} ${name}`.trim()}`;
 }
 
-async function getJson(
-  url: string,
-  query: Record<string, string>,
-): Promise<any> {
-  const res = await request({
-    method: 'GET',
-    responseType: 'json',
-    url,
-    query,
-    headers: { 'User-Agent': UA },
-    maxRetry: 3,
-  });
-  if (res.status >= 400) throw new Error(`请求失败 status=${res.status}`);
-  return res.body;
-}
+const getJson = createSiteJsonGetter({
+  label: 'fig-memo',
+  headers: { 'User-Agent': UA },
+  onWarn: (message, extra) => log().warn(message, extra),
+});
 
 export async function fetchCategories(): Promise<Map<number, FigmemoCategory>> {
   const body = await getJson(`${API}/categories`, {
@@ -413,8 +417,31 @@ export async function readExistingMetaIds(): Promise<Set<string>> {
 }
 
 export async function appendMeta(record: FigmemoMeta): Promise<void> {
+  return queueMetaWrite(async () => {
+    const file = await metaFilePath();
+    await fs.writeTextFile(file, `${JSON.stringify(record)}\n`, { append: true });
+  });
+}
+
+let metaWrites = Promise.resolve();
+
+function queueMetaWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = metaWrites.then(write);
+  metaWrites = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function writeMetaRecords(records: FigmemoMeta[]) {
   const file = await metaFilePath();
-  await fs.writeTextFile(file, `${JSON.stringify(record)}\n`, { append: true });
+  const temporary = `${file}.${nanoid(8)}.tmp`;
+  const text = records.map((record) => JSON.stringify(record)).join('\n');
+  try {
+    await fs.writeTextFile(temporary, text ? `${text}\n` : '');
+    await fs.renameFile(temporary, file);
+  } catch (error) {
+    await fs.removeFile(temporary).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** 新建或更新某篇文章元数据的 imageCount（保留已有文章级标签等字段） */
@@ -428,25 +455,15 @@ export async function upsertMetaImageCount(
   },
   imageCount: number,
 ): Promise<void> {
-  const records = await readMetaRecords();
-  const idx = records.findIndex(
-    (r) => String(r.postId) === String(post.postId),
-  );
-  if (idx >= 0) {
-    records[idx] = {
-      ...records[idx],
-      title: post.title,
-      date: post.date,
-      link: post.link,
-      categories: post.categories,
-      imageCount,
-    };
-  } else {
-    records.push({ ...post, imageCount });
-  }
-  const file = await metaFilePath();
-  const text = records.map((r) => JSON.stringify(r)).join('\n');
-  await fs.writeTextFile(file, text ? `${text}\n` : '');
+  await queueMetaWrite(async () => {
+    const records = await readMetaRecords(true);
+    const idx = records.findIndex((record) => String(record.postId) === String(post.postId));
+    const { postId, title, date, link, categories } = post;
+    const metadata = { postId, title, date, link, categories, imageCount };
+    if (idx >= 0) records[idx] = { ...records[idx], ...metadata };
+    else records.push(metadata);
+    await writeMetaRecords(records);
+  });
 }
 
 /**
@@ -470,27 +487,18 @@ export async function setArticleTags(
     const arr = (values || []).map((v) => v.trim()).filter(Boolean);
     if (arr.length) clean[group] = arr;
   }
-  const records = await readMetaRecords();
-  const idx = records.findIndex(
-    (r) => String(r.postId) === String(post.postId),
-  );
-  const prev = (idx >= 0 ? records[idx].articleTags : undefined) || {};
-  if (idx >= 0) {
-    records[idx] = { ...records[idx], articleTags: clean };
-  } else {
-    records.push({
-      postId: post.postId,
-      title: post.title,
-      date: post.date,
-      link: post.link,
-      categories: post.categories,
-      imageCount: post.imageCount,
-      articleTags: clean,
-    });
-  }
-  const file = await metaFilePath();
-  const text = records.map((r) => JSON.stringify(r)).join('\n');
-  await fs.writeTextFile(file, text ? `${text}\n` : '');
+  const prev = await queueMetaWrite(async () => {
+    const records = await readMetaRecords(true);
+    const idx = records.findIndex((record) => String(record.postId) === String(post.postId));
+    const previous = records[idx]?.articleTags || {};
+    if (idx >= 0) records[idx] = { ...records[idx], articleTags: clean };
+    else {
+      const { postId, title, date, link, categories, imageCount } = post;
+      records.push({ postId, title, date, link, categories, imageCount, articleTags: clean });
+    }
+    await writeMetaRecords(records);
+    return previous;
+  });
 
   // 同步进标签树：差分出要挂/摘的标签
   const relPath = figmemoRelDir(post.title, post.date);
@@ -544,35 +552,39 @@ export async function setHpoiMatch(
     imageCount: number;
   },
   hpoi: HpoiMatch | null,
-): Promise<void> {
-  const records = await readMetaRecords();
-  const idx = records.findIndex(
-    (r) => String(r.postId) === String(post.postId),
-  );
-  if (idx >= 0) {
+  options: { expectedItemId?: number | null; respectRemoved?: boolean; canWrite?: () => boolean } = {},
+): Promise<boolean> {
+  return queueMetaWrite(async () => {
+    const records = await readMetaRecords(true);
+    const idx = records.findIndex((record) => String(record.postId) === String(post.postId));
+    const current = records[idx];
+    if (options.respectRemoved && current?.hpoiRemoved) return false;
+    const itemId = resolveHpoi(current, post.postId)?.itemId ?? null;
+    if (options.expectedItemId !== undefined && itemId !== options.expectedItemId) return false;
+    if (options.canWrite && !options.canWrite()) return false;
+    const { postId, title, date, link, categories, imageCount } = post;
+    const next = current ?? { postId, title, date, link, categories, imageCount };
     if (hpoi) {
-      records[idx] = { ...records[idx], hpoi };
-      delete records[idx].hpoiRemoved;
+      next.hpoi = hpoi;
+      delete next.hpoiRemoved;
     } else {
-      const next = { ...records[idx] };
       delete next.hpoi;
       next.hpoiRemoved = true;
-      records[idx] = next;
     }
-  } else if (hpoi) {
-    records.push({ ...post, hpoi });
-  } else {
-    return;
-  }
-  const file = await metaFilePath();
-  const text = records.map((r) => JSON.stringify(r)).join('\n');
-  await fs.writeTextFile(file, text ? `${text}\n` : '');
+    if (!current) records.push(next);
+    await writeMetaRecords(records);
+    onFigmemoHpoiChanged.emit({
+      postId: post.postId,
+      match: { hpoi: hpoi || undefined, hpoiRemoved: !hpoi },
+    });
+    return true;
+  });
 }
 
 /** 读取 figmemo.jsonl 全部元数据记录 */
-export async function readMetaRecords(): Promise<FigmemoMeta[]> {
+export async function readMetaRecords(strict = false): Promise<FigmemoMeta[]> {
   await ensureSeeds();
-  const out: FigmemoMeta[] = [];
+  const byId = new Map<string, FigmemoMeta>();
   try {
     const file = await metaFilePath();
     if (await fs.exists(file)) {
@@ -581,17 +593,23 @@ export async function readMetaRecords(): Promise<FigmemoMeta[]> {
         if (!line.trim()) continue;
         try {
           const r = JSON.parse(line) as FigmemoMeta;
-          if (r?.postId) out.push(r);
+          if (!r?.postId) continue;
+          const id = String(r.postId);
+          // 下载任务可能在等待图片时遇到同一篇文章已先保存匹配或标签。
+          const record = { ...byId.get(id), ...r, postId: id };
+          if (r.hpoiRemoved) delete record.hpoi;
+          else if (r.hpoi) delete record.hpoiRemoved;
+          byId.set(id, record);
         } catch {
           // ignore bad line
         }
       }
     }
   } catch (err) {
+    if (strict) throw err;
     log().warn('读取 figmemo.jsonl 失败', err);
   }
   // 合并内置文章种子：补 imageCount；本地缺失的记录补建（新装/清数据后也有图片数）
-  const byId = new Map(out.map((r) => [String(r.postId), r]));
   for (const [pid, s] of Object.entries(FIGMEMO_META_SEED)) {
     const r = byId.get(pid);
     if (r) {
@@ -605,11 +623,19 @@ export async function readMetaRecords(): Promise<FigmemoMeta[]> {
         categories: [],
         imageCount: s.imageCount,
       };
-      out.push(rec);
       byId.set(pid, rec);
     }
   }
-  return out;
+  return [...byId.values()];
+}
+
+export async function readFigmemoHpoiState(postId: string): Promise<FigmemoHpoiState> {
+  await metaWrites;
+  const record = (await readMetaRecords(true)).find((item) => item.postId === postId);
+  return {
+    hpoi: resolveHpoi(record, postId),
+    hpoiRemoved: record?.hpoiRemoved === true,
+  };
 }
 
 /** hpoi 词条 id → fig-memo 文章 的反向索引（moeyo 详情「在 fig-memo 查看」跳转用） */
@@ -632,7 +658,7 @@ export async function getHpoiPostIndex(): Promise<
     put(String(r.postId), h?.itemId, r.title);
   }
   for (const [pid, s] of Object.entries(HPOI_SEED)) {
-    if (!s?.itemId || map.has(s.itemId)) continue;
+    if (titleById.has(pid) || !s?.itemId || map.has(s.itemId)) continue;
     put(pid, s.itemId, titleById.get(pid) || '');
   }
   _hpoiPostIndex = map;
@@ -684,7 +710,7 @@ export async function getFigmemoHpoiPostIndex(): Promise<
     push(h?.itemId, String(r.postId), r.title);
   }
   for (const [pid, s] of Object.entries(HPOI_SEED)) {
-    push(s?.itemId, pid, titleById.get(pid) || '');
+    if (!titleById.has(pid)) push(s?.itemId, pid, '');
   }
   _figmemoHpoiIndexArr = map;
   return map;

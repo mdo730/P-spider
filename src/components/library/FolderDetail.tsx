@@ -103,6 +103,8 @@ const VISUAL_CAT_ORDER = [
 const FILE_PAGE_SIZE = 120;
 
 /** 文件夹详情：平铺/按文件夹切换、排序、文件多选批量删除、右键菜单/属性 + WD14 视觉标签 */
+import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
+
 export const FolderDetail: React.FC<Props> = ({
   dir,
   rootId,
@@ -514,6 +516,11 @@ export const FolderDetail: React.FC<Props> = ({
     setSelectMode((v) => !v);
     clearSelection();
   };
+
+  useAgentSnapshotContext('library', 'selection', {
+    paths: selectMode ? [...selected].slice(0, 12) : [],
+    total: selectMode ? selectedCount : 0,
+  });
 
   // 选中项里的「文件」（用于删除）
   const selectedFiles = useMemo(

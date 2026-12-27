@@ -2,6 +2,7 @@ import { FigmemoListItem, setHpoiMatch } from './figmemo';
 import {
   HPOI_MATCH_CATEGORY_IDS,
   HpoiMatch,
+  canAutoMatchHpoi,
   candidateToMatch,
   findHpoiCandidates,
   parseFigmemoFields,
@@ -38,11 +39,12 @@ export async function autoMatchHpoi(
       const info = parseFigmemoFields(it.title);
       const cands = await findHpoiCandidates(info, 2, 1);
       const first = cands[0];
-      if (first) {
+      if (first && canAutoMatchHpoi(info, first, cands[1])) {
         const hpoi = candidateToMatch(first);
-        onMatched(String(it.postId), hpoi);
-        await setHpoiMatch(it, hpoi);
-        n += 1;
+        if (await setHpoiMatch(it, hpoi, { expectedItemId: null, respectRemoved: true })) {
+          onMatched(String(it.postId), hpoi);
+          n += 1;
+        }
       }
     } catch {
       // 忽略单个失败

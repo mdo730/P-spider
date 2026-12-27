@@ -11,7 +11,7 @@ export const SavePathSelector: React.FC<SavePathSelectorProps> = ({
   ...props
 }) => {
   return (
-    <section>
+    <section data-guide="settings-save-path">
       <Space.Compact block>
         <Input value={value} onChange={onChange} readOnly {...props} />
         <Button

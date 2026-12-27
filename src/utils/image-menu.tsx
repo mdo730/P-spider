@@ -4,10 +4,12 @@ import {
   FolderOpenOutlined,
   LinkOutlined,
   ScissorOutlined,
+  SendOutlined,
   TagsOutlined,
 } from '@ant-design/icons';
 import { MenuProps } from 'antd';
 import { useSettingsStore } from '../stores/settings';
+import { useAgentImageStore } from '../stores/agent-image';
 import { useWd14PromptStore } from '../stores/wd14-prompt';
 import {
   copyImageUrlToClipboard,
@@ -44,6 +46,7 @@ export const IMAGE_MENU = {
   post: 'img:post',
   copyPost: 'img:copy-post',
   wd14: 'img:wd14',
+  agent: 'img:agent',
 } as const;
 
 /**
@@ -72,6 +75,11 @@ export function imageMenuItems(
             key: IMAGE_MENU.wd14,
             label: 'WD14 识别标签',
             icon: <TagsOutlined />,
+          },
+          {
+            key: IMAGE_MENU.agent,
+            label: '发送给智能体',
+            icon: <SendOutlined />,
           },
         ]
       : []),
@@ -155,6 +163,10 @@ export async function handleImageMenuKey(
     }
     if (key === IMAGE_MENU.wd14) {
       useWd14PromptStore.getState().openWith(ctx);
+      return true;
+    }
+    if (key === IMAGE_MENU.agent) {
+      useAgentImageStore.getState().open(ctx);
       return true;
     }
     return false;

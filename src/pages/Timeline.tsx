@@ -140,6 +140,7 @@ import { DEFAULT_ROOT_ID } from '../stores/library-roots';
 import { tagChipActiveStyle, tagChipStyle } from '../utils/tag-color';
 import { useSettingsStore } from '../stores/settings';
 import { useRouteStore } from '../stores/route';
+import { useRealGuideStore } from '../stores/real-guide';
 import figmemoIcon from '../assets/platform-icons/figmemo.png';
 import moeyoIcon from '../assets/platform-icons/moeyo.png';
 import hpoiIcon from '../assets/platform-icons/hpoi.png';
@@ -360,10 +361,141 @@ function feedGroup(
   };
 }
 
+/** 示例推文用的占位图（内联 SVG data URL，不联网、不落盘） */
+function sampleImage(label: string, from: string, to: string): string {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0%" stop-color="${from}"/><stop offset="100%" stop-color="${to}"/>` +
+    `</linearGradient></defs>` +
+    `<rect width="320" height="320" fill="url(#g)"/>` +
+    `<circle cx="160" cy="132" r="34" fill="rgba(255,255,255,0.28)"/>` +
+    `<path d="M116 202h88" stroke="rgba(255,255,255,0.5)" stroke-width="6" stroke-linecap="round"/>` +
+    `<text x="160" y="252" text-anchor="middle" font-family="sans-serif" font-size="24" fill="rgba(255,255,255,0.92)">${label}</text>` +
+    `</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const SAMPLE_NOW = Date.now();
+const sampleIso = (minutesAgo: number) =>
+  new Date(SAMPLE_NOW - minutesAgo * 60 * 1000).toISOString();
+const sampleRecord = (
+  postId: string,
+  time: string,
+  mediaUrl: string,
+  username: string,
+  displayName: string,
+  postUrl: string,
+): DownloadHistoryRecord => ({
+  postId,
+  tweetTime: time,
+  mediaType: MediaType.Photo,
+  mediaUrl,
+  filePath: '',
+  fileName: '',
+  downloadedAt: 0,
+  source: 'subscription',
+  postUrl,
+  username,
+  displayName,
+});
+
+/** 空时间流 / 播放时间流引导时展示的示例推文（帮助新用户看懂界面） */
+const SAMPLE_TIMELINE_GROUPS: TimelineGroup[] = [
+  {
+    postId: 'sample-1',
+    tweetTime: sampleIso(10),
+    fullText:
+      '示例推文 1：订阅刷新后，即使还没下载也会出现在时间流里。正文超过「正文最大字数」会折叠，图片超过「单条最大图片数」会提示还有 N 张。',
+    username: 'sample_artist',
+    displayName: '示例作者',
+    avatar: '',
+    kind: 'download',
+    libraryTags: ['手办', '景品'],
+    filterTokens: ['手办', '景品'],
+    sample: true,
+    records: [
+      sampleRecord(
+        'sample-1',
+        sampleIso(10),
+        sampleImage('示例图片 1', '#7dd3fc', '#6366f1'),
+        'sample_artist',
+        '示例作者',
+        'https://x.com/sample_artist/status/1000000000000000001',
+      ),
+      sampleRecord(
+        'sample-1',
+        sampleIso(10),
+        sampleImage('示例图片 2', '#fda4af', '#ec4899'),
+        'sample_artist',
+        '示例作者',
+        'https://x.com/sample_artist/status/1000000000000000001',
+      ),
+      sampleRecord(
+        'sample-1',
+        sampleIso(10),
+        sampleImage('示例图片 3', '#94a3b8', '#1e293b'),
+        'sample_artist',
+        '示例作者',
+        'https://x.com/sample_artist/status/1000000000000000001',
+      ),
+    ],
+  },
+  {
+    postId: 'sample-2',
+    tweetTime: sampleIso(45),
+    fullText:
+      '示例推文 2：一条普通的时间流内容，用来演示卡片、媒体和图片右键菜单（复制图像、复制切割图像、WD14 识别标签等）。',
+    username: 'sample_creator_b',
+    displayName: '示例画师B',
+    avatar: '',
+    kind: 'download',
+    libraryTags: ['景品'],
+    filterTokens: ['景品'],
+    sample: true,
+    records: [
+      sampleRecord(
+        'sample-2',
+        sampleIso(45),
+        sampleImage('示例图片', '#86efac', '#0d9488'),
+        'sample_creator_b',
+        '示例画师B',
+        'https://x.com/sample_creator_b/status/1000000000000000002',
+      ),
+    ],
+  },
+  {
+    postId: 'sample-retweet-1',
+    tweetTime: sampleIso(25),
+    fullText:
+      '示例转贴：转贴只进时间流、不自动下载；点「订阅原作者」可以选择刷新间隔和媒体类型。',
+    username: 'sample_original',
+    displayName: '示例原作者',
+    avatar: '',
+    kind: 'retweet',
+    retweetedBy: 'sample_fan',
+    retweetedByCount: 2,
+    filterTokens: ['转贴'],
+    sample: true,
+    records: [
+      sampleRecord(
+        'sample-retweet-1',
+        sampleIso(25),
+        sampleImage('示例转贴图片', '#fbcfe8', '#a855f7'),
+        'sample_original',
+        '示例原作者',
+        'https://x.com/sample_original/status/1000000000000000003',
+      ),
+    ],
+  },
+];
+
 /** 会话级缓存：切到别的标签再回来保持原样（列表、加载条数、滚动位置） */
 let groupsCache: TimelineGroup[] | null = null;
 let visibleCountCache = PAGE_SIZE;
 let scrollTopCache = 0;
+
+import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
 
 export const TimelinePage: React.FC = () => {
   const { message } = App.useApp();
@@ -389,6 +521,23 @@ export const TimelinePage: React.FC = () => {
   const figmemoEnabled = useFigmemoStore((s) => s.featureEnabled);
   const moeyoEnabled = useMoeyoStore((s) => s.featureEnabled);
   const intelEnabled = useHpoiIntelStore((s) => s.featureEnabled);
+  // 时间流引导播放时临时显示示例推文；平时只有真实时间流为空（新用户）时才显示
+  const timelineGuideActive = useRealGuideStore((s) => s.tour?.id === 'timeline');
+  const showSamples = !loading && (groups.length === 0 || timelineGuideActive);
+  useAgentSnapshotContext('timeline', 'timeline', {
+    loading,
+    refreshing,
+    rangeDays,
+    loadedGroups: groups.length,
+    filterCount: filterTags.size,
+    showingSamples: showSamples,
+  });
+  const sourceGroups = useMemo(() => {
+    if (!showSamples) return groups;
+    return [...SAMPLE_TIMELINE_GROUPS, ...groups].sort((a, b) =>
+      b.tweetTime > a.tweetTime ? 1 : -1,
+    );
+  }, [groups, showSamples]);
 
   // 启动/启用 hpoi 时增量补齐新词条（距上次 <12h 自动跳过，后台静默）
   useEffect(() => {
@@ -652,11 +801,11 @@ export const TimelinePage: React.FC = () => {
 
   // 筛选后的条目（多选并集；没命中的隐藏）；默认 [全部] 不过滤
   const displayedGroups = useMemo(() => {
-    if (filterTags.size === 0) return groups;
-    return groups.filter((g) =>
+    if (filterTags.size === 0) return sourceGroups;
+    return sourceGroups.filter((g) =>
       (g.filterTokens || []).some((t) => filterTags.has(t)),
     );
-  }, [groups, filterTags]);
+  }, [sourceGroups, filterTags]);
 
   // 筛选浮窗里的胶囊选项：本地库标签 + 转贴 + 站点（fig-memo/moeyo）
   const filterOptions = useMemo(() => {
@@ -666,12 +815,22 @@ export const TimelinePage: React.FC = () => {
     const withFixed = (t: string) => {
       if (!opts.includes(t)) opts.push(t);
     };
+    if (showSamples) {
+      withFixed('手办');
+      withFixed('景品');
+    }
     withFixed('转贴');
     if (figmemoEnabled) withFixed('fig-memo');
     if (moeyoEnabled) withFixed('moeyo');
     if (intelEnabled) withFixed('hpoi');
     return opts;
-  }, [libraryCategories, figmemoEnabled, moeyoEnabled, intelEnabled]);
+  }, [
+    libraryCategories,
+    showSamples,
+    figmemoEnabled,
+    moeyoEnabled,
+    intelEnabled,
+  ]);
 
   const toggleFilterTag = (tag: string) => {
     setFilterTags((prev) => {
@@ -786,19 +945,34 @@ export const TimelinePage: React.FC = () => {
             <Spin size="large" />
           </div>
         ) : visibleGroups.length === 0 ? (
-          <Empty
-            description={
-              groups.length > 0
-                ? '没有命中筛选的内容'
-                : `近 ${rangeDays} 天还没有内容，订阅刷新 / 新记事会显示在这里`
-            }
-          />
+          <div data-guide="timeline-overview">
+            <Empty
+              description={
+                sourceGroups.length > 0
+                  ? '没有命中筛选的内容'
+                  : `近 ${rangeDays} 天还没有内容，订阅刷新 / 新记事会显示在这里`
+              }
+            />
+          </div>
         ) : (
           <>
-            <p className="text-sm text-app-text-5">
+            <p
+              className="text-sm text-app-text-5"
+              data-guide="timeline-overview"
+            >
               近 {rangeDays} 天共 {displayedGroups.length} 条
-              {filterTags.size > 0 && `（筛自 ${groups.length} 条）`}
+              {filterTags.size > 0 && `（筛自 ${sourceGroups.length} 条）`}
             </p>
+            {showSamples && (
+              <div
+                data-guide="timeline-samples"
+                className="rounded-md border border-dashed border-app-border-2 bg-app-surface-2 px-3 py-2 text-xs leading-relaxed text-app-text-5"
+              >
+                {groups.length === 0
+                  ? '当前还没有真实内容，先显示 3 条示例推文帮你了解时间流；订阅刷新出现真实内容后示例会自动隐藏。'
+                  : '当前正在播放时间流引导，临时显示 3 条示例推文；退出引导后示例会自动隐藏。'}
+              </div>
+            )}
             <ul className="space-y-4">
               {visibleGroups.map((group) => (
                 <TimelineItem
@@ -859,6 +1033,7 @@ export const TimelinePage: React.FC = () => {
         <button
           type="button"
           title="刷新"
+          data-guide="timeline-refresh-btn"
           onClick={refresh}
           disabled={refreshing}
           className="flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95 disabled:opacity-60"
@@ -868,6 +1043,7 @@ export const TimelinePage: React.FC = () => {
         <button
           type="button"
           title="标签筛选"
+          data-guide="timeline-filter-btn"
           onClick={() => setFilterOpen((v) => !v)}
           className={`relative flex h-11 w-11 items-center justify-center rounded-full bg-app-surface shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 active:scale-95 ${
             filterTags.size > 0 || filterOpen
@@ -894,7 +1070,10 @@ export const TimelinePage: React.FC = () => {
 
       {/* 标签筛选浮窗（约 1/4 屏）：胶囊多选并集；默认 [全部] */}
       {filterOpen && (
-        <div className="fixed bottom-24 right-6 z-40 flex w-[min(360px,82vw)] max-h-[45vh] flex-col overflow-hidden rounded-xl bg-app-surface shadow-2xl ring-1 ring-app-text-1/5">
+        <div
+          data-guide="timeline-filter-popup"
+          className="fixed bottom-24 right-6 z-40 flex w-[min(360px,82vw)] max-h-[45vh] flex-col overflow-hidden rounded-xl bg-app-surface shadow-2xl ring-1 ring-app-text-1/5"
+        >
           <div className="flex items-center justify-between border-b border-app-border-1 px-3 py-2">
             <span className="text-sm font-medium">标签筛选</span>
             <span className="text-xs text-app-text-5">
@@ -1027,6 +1206,7 @@ const TimelineDateScrubber: React.FC<{
         ref={btnRef}
         type="button"
         title="按日期快速定位"
+        data-guide="timeline-date-scrubber"
         onClick={() => {
           if (!open) {
             setFrac(0);
@@ -1119,6 +1299,7 @@ const TimelineItem: React.FC<{
   const openArticle = useRouteStore((s) => s.openArticle);
   const records = dedupeMediaRecords(group.records);
   const first = records[0];
+  const isSample = group.sample === true;
   // 无附件帖子（纯文字/投票/外链）records 为空，作者信息只在 group 上——优先取 group
   const authorName =
     group.displayName ||
@@ -1188,6 +1369,10 @@ const TimelineItem: React.FC<{
 
   // 点击原作者 → 跳到 app 内主页（Homepage 页有订阅按钮）
   const openAuthor = (sn: string) => {
+    if (isSample) {
+      message.info('这是示例推文，仅用于演示，不会真的跳转');
+      return;
+    }
     const hp = useHomepageStore.getState();
     // 必须先清掉上一个用户的媒体列表，否则主页挂载时会走「加载更多」而非重新加载
     hp.setKeyword(sn);
@@ -1206,6 +1391,10 @@ const TimelineItem: React.FC<{
     mediaTypes: MediaType[] = [MediaType.Photo, MediaType.Video, MediaType.Gif],
   ) => {
     if (!group.username) return;
+    if (isSample) {
+      message.info('这是示例推文，仅用于演示，不会真的订阅');
+      return;
+    }
     setSubscribing(true);
     try {
       const result = await useSubscriptionStore.getState().addSubscription({
@@ -1318,6 +1507,7 @@ const TimelineItem: React.FC<{
   return (
     <li
       id={`tl-${group.kind || 'download'}-${group.postId}`}
+      data-guide="timeline-card"
       className="bg-app-surface rounded-md border-[1px] p-4"
     >
       <div className="flex items-start justify-between mb-2">
@@ -1355,14 +1545,18 @@ const TimelineItem: React.FC<{
             ) : isNote ? (
               <span className="font-medium">{group.sourceLabel || '记事'}</span>
             ) : authorName ? (
-              <a
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                className="font-medium"
-              >
-                {authorName}
-              </a>
+              isSample ? (
+                <span className="font-medium">{authorName}</span>
+              ) : (
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium"
+                >
+                  {authorName}
+                </a>
+              )
             ) : (
               <span className="font-medium">未知用户</span>
             )}
@@ -1373,7 +1567,10 @@ const TimelineItem: React.FC<{
             )}
             {/* 记事：站点分类色标 */}
             {isNote && group.categories && group.categories.length > 0 && (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div
+                className="mt-1 flex flex-wrap gap-1"
+                data-guide="timeline-card-tags"
+              >
                 {group.categories.map((c) => (
                   <span
                     key={c}
@@ -1387,7 +1584,10 @@ const TimelineItem: React.FC<{
             )}
             {/* X / Pawchive / pixiv：本地库标签（最多最靠前 3 个） */}
             {!isNote && group.libraryTags && group.libraryTags.length > 0 && (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div
+                className="mt-1 flex flex-wrap gap-1"
+                data-guide="timeline-card-tags"
+              >
                 {group.libraryTags.slice(0, 3).map((t) => (
                   <span
                     key={t}
@@ -1406,9 +1606,16 @@ const TimelineItem: React.FC<{
             )}
           </div>
         </div>
-        <span className="text-sm text-app-text-5 shrink-0">
-          {dayjs(group.tweetTime).format('MM-DD HH:mm')}
-        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          {isSample && (
+            <span className="rounded-full bg-app-surface-2 px-2 py-0.5 text-[10px] text-app-text-5">
+              示例
+            </span>
+          )}
+          <span className="text-sm text-app-text-5">
+            {dayjs(group.tweetTime).format('MM-DD HH:mm')}
+          </span>
+        </div>
       </div>
 
       {text && (
@@ -1427,13 +1634,19 @@ const TimelineItem: React.FC<{
               : record.filePath || undefined;
           const rawThumb = getMediaThumbUrl(record);
           const rawOriginal = getMediaOriginalUrl(record);
-          // pixiv（i.pximg.net）/ hpoi（rfx.hpoi.net）图片有防盗链，经代理时需带 Referer
+          // pixiv（i.pximg.net）/ fig-memo / moeyo / hpoi（rfx.hpoi.net）图片有防盗链，经代理时需带 Referer
           const mediaReferer =
             record.platform === 'pixiv'
               ? 'https://www.pixiv.net/'
-              : /hpoi\.net/.test(rawThumb || rawOriginal || '')
-                ? 'https://www.hpoi.net/'
-                : undefined;
+              : record.platform === 'figmemo' ||
+                  /fig-memo-r18\.site/.test(rawThumb || rawOriginal || '')
+                ? 'https://fig-memo-r18.site/'
+                : record.platform === 'moeyo' ||
+                    /moeyo\.com/.test(rawThumb || rawOriginal || '')
+                  ? 'https://moeyo.com/'
+                  : /hpoi\.net/.test(rawThumb || rawOriginal || '')
+                    ? 'https://www.hpoi.net/'
+                    : undefined;
           // 远程图（pbs 等被墙）也经本地代理取，本地文件删了仍能显示
           const toRemote = (u?: string) =>
             u && /^https?:/i.test(u) ? mediaProxyUrl(u, mediaReferer) : u;
@@ -1742,6 +1955,10 @@ const TimelineItem: React.FC<{
                 ],
                 onClick: async ({ key: k, domEvent }) => {
                   domEvent.stopPropagation();
+                  if (isSample) {
+                    message.info('这是示例推文，仅用于演示，不会真的执行右键操作');
+                    return;
+                  }
                   if (await handleImageMenuKey(k, remoteCtx, message)) return;
                   if (k === 'download') await saveMedia(record);
                 },
@@ -1783,7 +2000,13 @@ const TimelineItem: React.FC<{
             </Button>
           )}
           {isRetweet && group.username && (
-            <Space.Compact>
+            <Space.Compact
+              data-guide={
+                isSample
+                  ? 'timeline-sample-retweet-subscribe'
+                  : 'timeline-retweet-subscribe'
+              }
+            >
               <Button
                 size="small"
                 type="primary"

@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import MediaType from '../enums/MediaType';
 import { PlatformMedia, PlatformPost } from '../platforms';
 import { prepareDownloadTask, useDownloadStore } from '../stores/download';
+import { withDownloadWrite } from './download-routing';
 import { appendDownloadHistory } from '../stores/download-history';
 import { useAppStateStore } from '../stores/app-state';
 import { useSettingsStore } from '../stores/settings';
@@ -113,6 +114,10 @@ export async function downloadUgoiraFromMedia(
   post: PlatformPost,
   media: PlatformMedia,
 ): Promise<number> {
+  return withDownloadWrite(() => convertUgoira(post, media));
+}
+
+async function convertUgoira(post: PlatformPost, media: PlatformMedia): Promise<number> {
   const ugo = media.ugoira;
   if (!ugo || !ugo.zipUrl || ugo.frames.length === 0) return 0;
   const settings = useSettingsStore.getState();
@@ -153,6 +158,7 @@ export async function downloadUgoiraFromMedia(
     tweetTime: post.publishedAt?.toISOString?.() || new Date().toISOString(),
     fullText: post.text,
     username: post.creator?.username,
+    userId: post.creator?.id,
     displayName: post.creator?.name,
     avatar: post.creator?.avatar,
     mediaType: MediaType.Video,

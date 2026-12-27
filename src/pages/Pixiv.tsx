@@ -23,6 +23,8 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { InfiniteScroll } from '../components/InfiniteScroll';
 import { GridViewItemActions } from '../components/homepage/GridViewItemActions';
+import { SampleBrowsePreview } from '../components/browse/SampleBrowsePreview';
+import { useRealGuideStore } from '../stores/real-guide';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import { PlatformCreator } from '../platforms';
 import { pixivImageHeaders, PixivWork, PixivWorkType } from '../services/pixiv';
@@ -73,6 +75,7 @@ const PixivThumb: React.FC<{ url: string; alt?: string }> = ({ url, alt }) => {
 export const PixivPage: React.FC = () => {
   const { message } = App.useApp();
   const refreshToken = useSettingsStore((s) => s.pixiv?.refreshToken);
+  const browseGuideActive = useRealGuideStore((s) => s.tour?.id === 'browse');
   const {
     keyword,
     setKeyword,
@@ -234,24 +237,36 @@ export const PixivPage: React.FC = () => {
 
   if (!refreshToken) {
     return (
-      <div>
-        <PageHeader />
-        <Alert
-          type="warning"
-          showIcon
-          message="尚未配置 pixiv 登录"
-          description={
-            <div className="space-y-2">
-              <p>
-                请到「设置 → pixiv」粘贴 <b>refresh_token</b>
-                （推荐，长期有效）；Cookie 为可选兜底。
-              </p>
-              <Button type="primary" onClick={goSettings}>
-                去设置
-              </Button>
-            </div>
-          }
-        />
+      <div className="flex flex-col h-screen">
+        <div>
+          <PageHeader />
+          <div data-guide="pixiv-entry">
+            <Alert
+              type="warning"
+              showIcon
+              message="尚未配置 pixiv 登录"
+              description={
+                <div className="space-y-2">
+                  <p>
+                    请到「设置 → pixiv」粘贴 <b>refresh_token</b>
+                    （推荐，长期有效）；Cookie 为可选兜底。
+                  </p>
+                  <Button type="primary" onClick={goSettings}>
+                    去设置
+                  </Button>
+                </div>
+              }
+            />
+          </div>
+        </div>
+        {browseGuideActive && (
+          <section
+            className="relative grow mt-4 pb-4 overflow-y-auto h-full min-h-[50vh]"
+            aria-label="示例预览"
+          >
+            <SampleBrowsePreview platform="pixiv" />
+          </section>
+        )}
       </div>
     );
   }
@@ -261,7 +276,7 @@ export const PixivPage: React.FC = () => {
       <div>
         <PageHeader />
         <div className="shrink-0">
-          <section aria-label="搜索 pixiv">
+          <section aria-label="搜索 pixiv" data-guide="pixiv-entry">
             <Space.Compact block>
               <Input
                 type="search"
@@ -286,6 +301,7 @@ export const PixivPage: React.FC = () => {
             <>
               <section
                 aria-label="画师信息"
+                data-guide="browse-user-info"
                 className="bg-app-surface border-[1px] border-app-border-3 rounded-md mt-4"
               >
                 <a
@@ -304,7 +320,10 @@ export const PixivPage: React.FC = () => {
                 </a>
               </section>
 
-              <section className="p-4 bg-app-surface rounded-md mt-3 border-[1px] space-y-4">
+              <section
+                data-guide="browse-download-config"
+                className="p-4 bg-app-surface rounded-md mt-3 border-[1px] space-y-4"
+              >
                 <h2 className="font-bold">下载配置</h2>
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="flex items-center gap-2">
@@ -350,7 +369,10 @@ export const PixivPage: React.FC = () => {
                     开始下载全部（按筛选）
                   </Button>
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
+                <div
+                  data-guide="browse-subscribe-row"
+                  className="flex flex-wrap items-center gap-3"
+                >
                   <span className="text-sm text-app-text-4">订阅追新</span>
                   <Select
                     value={subInterval}
@@ -404,8 +426,20 @@ export const PixivPage: React.FC = () => {
         </div>
       </div>
 
+      {browseGuideActive && !userInfo.data && (
+        <section
+          className="relative grow mt-4 pb-4 overflow-y-auto h-full min-h-[50vh]"
+          aria-label="示例预览"
+        >
+          <SampleBrowsePreview platform="pixiv" />
+        </section>
+      )}
+
       {userInfo.data && (
-        <section className="relative grow mt-4 pb-4 overflow-hidden h-full min-h-[50vh]">
+        <section
+          data-guide="browse-media-grid"
+          className="relative grow mt-4 pb-4 overflow-hidden h-full min-h-[50vh]"
+        >
           <InfiniteScroll
             requestFn={requestFn}
             className="overflow-y-auto pb-10 h-[inherit]"

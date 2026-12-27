@@ -10,10 +10,13 @@ import {
   theme as antdTheme,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent } from '@tauri-apps/api/window';
+import { AgentSnapshotButton } from './components/AgentSnapshotButton';
+import { AgentImageDialog } from './components/AgentImageDialog';
+import type { SnapshotTarget } from './services/agent-snapshot';
 import { SideBar } from './components/SideBar';
 import { UserGuide } from './components/UserGuide';
 import { Wd14TagDialog } from './components/Wd14TagDialog';
@@ -24,6 +27,7 @@ import {
   PRIMARY_COLOR_SPECTATOR_DARK,
 } from './constants/antd-theme';
 import { useBootstrap } from './hooks/useBootstrap';
+import { useAgentLiveBridge } from './hooks/useAgentLiveBridge';
 import { useRunBackgroundTasks } from './hooks/useRunBackgroundTasks';
 import { useAppStateStore } from './stores/app-state';
 import { useRouteStore } from './stores/route';
@@ -32,6 +36,7 @@ import { useEffectiveTheme } from './utils/theme';
 
 const AppInternal: React.FC = () => {
   const currentRoute = useRouteStore((state) => state.route);
+  const snapshotTarget = useRef<SnapshotTarget | null>(null);
   const sidebarIconOnly = useSettingsStore((s) => s.sidebar?.iconOnly === true);
   const [closeModalVisible, setCloseModalVisible] = useState(false);
   const [rememberChoice, setRememberChoice] = useState(false);
@@ -44,6 +49,10 @@ const AppInternal: React.FC = () => {
       cookieString: appState.cookieString ? '******' : '[empty]',
     });
   });
+
+  useEffect(() => {
+    snapshotTarget.current = null;
+  }, [currentRoute?.id]);
 
   // 监听窗口关闭请求（Rust 侧拦截 CloseRequested 后发来）
   useEffect(() => {
@@ -88,6 +97,7 @@ const AppInternal: React.FC = () => {
   };
 
   useRunBackgroundTasks();
+  useAgentLiveBridge(snapshotTarget);
 
   return (
     <div className="bg-app-bg w-full h-full overflow-auto">
@@ -98,12 +108,31 @@ const AppInternal: React.FC = () => {
         }`}
         key={currentRoute?.id}
         aria-label={currentRoute?.name}
+        onClickCapture={(event) => {
+          if (!currentRoute || !(event.target instanceof Element)) return;
+          const row = event.target.closest<HTMLElement>('[data-agent-snapshot-id]');
+          const id = row?.dataset.agentSnapshotId;
+          snapshotTarget.current = id
+            ? {
+                page: currentRoute.id,
+                id,
+                tab: row?.closest('[role="tabpanel"]')?.getAttribute('aria-label') ?? undefined,
+              }
+            : null;
+        }}
       >
         <div className="px-10">{currentRoute?.element}</div>
       </main>
 
       <UserGuide />
+      {currentRoute && (
+        <AgentSnapshotButton
+          page={{ id: currentRoute.id, name: currentRoute.name }}
+          target={snapshotTarget}
+        />
+      )}
       <Wd14TagDialog />
+      <AgentImageDialog />
 
       <Modal
         title="关闭 P-Spider？"

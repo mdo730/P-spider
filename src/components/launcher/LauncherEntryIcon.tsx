@@ -57,6 +57,12 @@ export const LauncherEntryIcon: React.FC<Props> = ({
         alive = false;
       };
     }
+    // 示例启动项不是真实路径，不走系统图标提取，直接用内置图标
+    if (entry.path.startsWith('sample://')) {
+      return () => {
+        alive = false;
+      };
+    }
     if (!isTauri()) {
       return () => {
         alive = false;

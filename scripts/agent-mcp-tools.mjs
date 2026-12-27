@@ -1,0 +1,759 @@
+import { constants } from 'node:fs';
+import {
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { appGuideTopics, getAppGuide } from './agent-mcp-guide.mjs';
+
+export const mcpRuntimeVersion = '1.3.0';
+const maxRecordBytes = 128 * 1024;
+const taskId = { type: 'string', pattern: '^[A-Za-z0-9_-]{21}$' };
+const slug = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' };
+const taskKind = {
+  type: 'string',
+  enum: ['correct_hpoi_match', 'remember_image'],
+};
+const limit = { type: 'integer', minimum: 1, maximum: 50, default: 10 };
+const text = (maxLength) => ({ type: 'string', minLength: 1, maxLength });
+const recordId = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,100}$' };
+const actionId = { type: 'string', pattern: '^[a-f0-9-]{36}$' };
+const liveLimit = { type: 'integer', minimum: 1, maximum: 30, default: 15 };
+const liveQuery = text(200);
+const libraryPage = {
+  rootId: recordId,
+  query: liveQuery,
+  offset: { type: 'integer', minimum: 0, maximum: 1000000 },
+  limit: liveLimit,
+};
+const folderTarget = { rootId: recordId, folderName: text(255) };
+const folderTransfer = {
+  ...folderTarget,
+  destinationRootId: recordId,
+  destinationName: text(255),
+};
+const downloadSource = {
+  type: 'string', enum: ['twitter', 'pixiv', 'pawchive', 'figmemo', 'moeyo', 'hpoi'],
+};
+const hpoiItemId = { type: 'integer', minimum: 1 };
+
+export const isObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function tool(
+  name,
+  description,
+  properties,
+  required = [],
+  readOnlyHint = true,
+  openWorldHint = false,
+) {
+  return {
+    name,
+    description,
+    inputSchema: {
+      type: 'object',
+      properties,
+      required,
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint,
+      destructiveHint: [
+        'move_library_folder', 'trash_library_folder', 'apply_library_author_merge',
+      ].includes(name),
+      idempotentHint:
+        readOnlyHint ||
+        ![
+          'recheck_subscription',
+          'retry_download',
+          'copy_library_folder',
+          'move_library_folder',
+          'trash_library_folder',
+          'apply_library_author_merge',
+        ].includes(name),
+      openWorldHint,
+    },
+  };
+}
+
+const liveTools = [
+  tool(
+    'list_library_author_folders',
+    'Read a page of real first-level author directories in the active configured library root. Use rootId all to query all configured roots. Results include root IDs, exact names, and available alias or download-history evidence.',
+    libraryPage,
+  ),
+  tool(
+    'find_library_duplicate_authors',
+    'Find possible duplicate author directories; groups give normalization or download-history evidence. Read-only; use exact names and root IDs to present findings for review.',
+    libraryPage,
+  ),
+  tool(
+    'plan_library_author_merge',
+    'Read-only merge plan for two exact first-level author folders. Auto mode may probe recorded X handles using P-Spider and can select either directory as the survivor. Migration mode requires shared account evidence and a current download destination. If the result is needs_user_choice, present its evidence and let the user decide. Manual mode accepts the user-chosen source and target, and always requires in-app confirmation.',
+    {
+      ...folderTransfer,
+      mode: { type: 'string', enum: ['auto', 'migration', 'manual'], default: 'auto' },
+    },
+    ['rootId', 'folderName', 'destinationRootId', 'destinationName'],
+    true,
+    true,
+  ),
+  tool(
+    'apply_library_author_merge',
+    'Execute an unexpired merge plan after presenting its evidence, retained folder, file dispositions and download routes to the user. Use only after the user has requested the merge. Follow P-Spider library permissions. For manual plans, require the user to have chosen the target and approve in P-Spider. Use get_action_status to verify the final result, old-folder cleanup and duplicate recheck.',
+    { planId: taskId },
+    ['planId'],
+    false,
+  ),
+  tool(
+    'get_library_download_route',
+    'Read actual saved download mappings, historical author records and the submitted or pending path for matching tasks. Specify folderName, an existing download task id, or platform with accountId or username. Uses the default download root and never creates a download.',
+    {
+      folderName: text(255), platform: downloadSource, accountId: text(100), username: text(100),
+      id: { type: 'string', pattern: '^[A-Za-z0-9_:-]{1,100}$' },
+    },
+  ),
+  tool(
+    'copy_library_folder',
+    'Copy a first-level author folder into a configured destination library root. Existing targets are preserved. Call only when the user asks for this operation.',
+    folderTransfer,
+    ['rootId', 'folderName', 'destinationRootId'],
+    false,
+  ),
+  tool(
+    'move_library_folder',
+    'Move a first-level author folder between configured roots on the same volume, or rename it within a root. Call only when explicitly requested.',
+    folderTransfer,
+    ['rootId', 'folderName', 'destinationRootId'],
+    false,
+  ),
+  tool(
+    'trash_library_folder',
+    'Send a first-level author folder to the Windows Recycle Bin. Use an exact folder name and root ID, only when deletion was explicitly requested.',
+    folderTarget,
+    ['rootId', 'folderName'],
+    false,
+  ),
+  tool(
+    'get_live_context',
+    'Read the current P-Spider page and selection, available pages, and proxy mode without waiting for a snapshot.',
+    {},
+  ),
+  tool(
+    'list_subscriptions',
+    'Query live subscription health, last check and sanitized errors. Filter by ID, name or status.',
+    {
+      id: recordId,
+      query: liveQuery,
+      status: { type: 'string', enum: ['idle', 'running', 'error', 'paused'] },
+      limit: liveLimit,
+    },
+  ),
+  tool(
+    'list_downloads',
+    'Query the live download queue, progress, errors and scheduled retries. Filter by ID, file name or status.',
+    {
+      id: recordId,
+      query: liveQuery,
+      status: {
+        type: 'string',
+        enum: ['waiting', 'active', 'paused', 'error', 'complete', 'removed'],
+      },
+      limit: liveLimit,
+    },
+  ),
+  tool(
+    'open_page',
+    'Navigate P-Spider to an enabled page. Get valid page IDs from get_live_context.',
+    { page: slug },
+    ['page'],
+    false,
+  ),
+  tool(
+    'test_proxy',
+    'Test access to X using the current P-Spider proxy settings. The result reports status and mode without credentials.',
+    {},
+    [],
+    true,
+    true,
+  ),
+  tool(
+    'search_hpoi',
+    'Find HPOI figures by item ID, HPOI item URL, JAN, or keywords. IDs and URLs use the same detail check as saving a match. Read data.status and sources to distinguish empty results, filters, and upstream failures.',
+    { query: liveQuery, limit: liveLimit },
+    ['query'],
+    true,
+    true,
+  ),
+  tool(
+    'get_figmemo_hpoi_candidates',
+    'Get the open fig-memo article, currentItemId, and ranked HPOI candidates with name, company, scale, category and edition evidence. Pair with set_figmemo_hpoi_match when asked to correct the association.',
+    { postId: recordId },
+    [],
+    true,
+    true,
+  ),
+  tool(
+    'set_figmemo_hpoi_match',
+    'Apply an HPOI association to the open fig-memo article through P-Spider. Use the article postId and currentItemId from get_figmemo_hpoi_candidates (null means unlinked). Verify the evidence first; use search_hpoi if candidates are insufficient. P-Spider verifies the item and may ask for in-app confirmation. Poll get_action_status to report the actual result.',
+    {
+      postId: recordId,
+      itemId: hpoiItemId,
+      expectedItemId: { anyOf: [hpoiItemId, { type: 'null' }] },
+    },
+    ['postId', 'itemId', 'expectedItemId'],
+    false,
+    true,
+  ),
+  tool(
+    'recheck_subscription',
+    'Refresh an enabled subscription. New media may enter the download queue. The app may ask for confirmation.',
+    { id: recordId },
+    ['id'],
+    false,
+    true,
+  ),
+  tool(
+    'retry_download',
+    'Retry a failed download through P-Spider. The app may ask for confirmation.',
+    { id: recordId },
+    ['id'],
+    false,
+    true,
+  ),
+  tool(
+    'get_action_status',
+    'Read a live action result by action ID after it reports running or awaiting_confirmation.',
+    { id: actionId },
+    ['id'],
+  ),
+];
+
+export const tools = [
+  tool(
+    'get_mcp_runtime_info',
+    'Identify this loaded MCP runtime version, advertised tools, and the active P-Spider desktop bridge protocol. Use to diagnose a stale client tool list after an app update.',
+    {},
+  ),
+  tool(
+    'get_app_guide',
+    'Read the built-in P-Spider manual before an unfamiliar workflow. Omit topic for the intent index. Read one topic for the exact tool sequence, permissions, and parameter schemas. Works without live access.',
+    { topic: { type: 'string', enum: appGuideTopics } },
+  ),
+  ...liveTools,
+  tool(
+    'list_agent_tasks',
+    'List tasks sent from P-Spider, newest first. By default show only tasks awaiting an agent response.',
+    { kind: taskKind, includeCompleted: { type: 'boolean' }, limit },
+  ),
+  tool(
+    'read_agent_task',
+    'Read the article and HPOI review, or read an image and its original note and record a delivery receipt. A receipt does not save the image to memory.',
+    { id: taskId },
+    ['id'],
+    false,
+  ),
+  tool(
+    'propose_hpoi_match',
+    'Reply to a queued correction task with a suggestion for later review. For a request to correct the currently open article, use get_figmemo_hpoi_candidates and set_figmemo_hpoi_match.',
+    { id: taskId, itemId: { type: 'integer', minimum: 1 }, reason: text(2000) },
+    ['id', 'itemId', 'reason'],
+    false,
+  ),
+  tool(
+    'save_image_memory',
+    'Store an image task and its original note as searchable local memory. Use the title, tags, and optional summary to make it easy to recall.',
+    {
+      id: taskId,
+      title: text(200),
+      summary: text(2000),
+      tags: { type: 'array', items: text(48), maxItems: 12 },
+    },
+    ['id', 'title'],
+    false,
+  ),
+  tool(
+    'search_image_memories',
+    'Recall saved image memories by text or tags. An empty argument object lists the latest memories.',
+    { query: text(300), limit },
+  ),
+  tool(
+    'list_snapshots',
+    'List exported page snapshots by capture time, newest first.',
+    { page: slug, limit },
+  ),
+  tool(
+    'read_snapshot',
+    'Read a P-Spider snapshot by ID or the newest snapshot matching a page. Snapshot data describes capture time.',
+    { id: slug, page: slug },
+  ),
+];
+
+function matches(value, schema) {
+  if (schema.anyOf)
+    return schema.anyOf.some((candidate) => matches(value, candidate));
+  if (schema.type === 'null') return value === null;
+  if (schema.type === 'integer') {
+    return (
+      Number.isSafeInteger(value) &&
+      value >= schema.minimum &&
+      (schema.maximum === undefined || value <= schema.maximum)
+    );
+  }
+  if (schema.type === 'array') {
+    return (
+      Array.isArray(value) &&
+      value.length <= schema.maxItems &&
+      value.every((entry) => matches(entry, schema.items))
+    );
+  }
+  if (schema.type === 'boolean') return typeof value === 'boolean';
+  if (typeof value !== 'string') return false;
+  if (schema.enum) return schema.enum.includes(value);
+  if (schema.pattern) return new RegExp(schema.pattern).test(value);
+  return (
+    value.trim().length >= schema.minLength && value.length <= schema.maxLength
+  );
+}
+
+function errorResult(message) {
+  return { isError: true, content: [{ type: 'text', text: message }] };
+}
+
+const missing = (error) =>
+  error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
+async function readRecord(file) {
+  try {
+    const entry = await lstat(file, { bigint: true });
+    if (!entry.isFile() || entry.size > maxRecordBytes) return;
+    const handle = await open(
+      file,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (
+        !opened.isFile() ||
+        opened.ino !== entry.ino ||
+        opened.dev !== entry.dev ||
+        (await realpath(file)) !== file
+      )
+        return;
+      const chunks = [];
+      for await (const chunk of handle.createReadStream({
+        end: maxRecordBytes,
+        autoClose: false,
+      })) {
+        chunks.push(chunk);
+      }
+      const data = Buffer.concat(chunks);
+      if (data.length > maxRecordBytes) return;
+      const record = JSON.parse(data.toString('utf8'));
+      if (isObject(record) && record.schemaVersion === 1) return record;
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (
+      missing(error) ||
+      error instanceof SyntaxError ||
+      error?.code === 'ELOOP'
+    )
+      return;
+    throw error;
+  }
+}
+
+async function listRecords(directory, prefix, idSchema) {
+  try {
+    if ((await realpath(directory)) !== directory)
+      throw new Error('Unexpected directory');
+    const records = [];
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (
+        !entry.isFile() ||
+        !entry.name.startsWith(prefix) ||
+        !entry.name.endsWith('.json')
+      )
+        continue;
+      const id = entry.name.slice(prefix.length, -'.json'.length);
+      if (!matches(id, idSchema)) continue;
+      const record = await readRecord(join(directory, entry.name));
+      if (record?.id === id) records.push(record);
+    }
+    return records;
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
+  }
+}
+
+async function writeOnce(file, record) {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(record, null, 2), { flag: 'wx' });
+    try {
+      // The final name appears only after the JSON is complete, and a concurrent agent cannot replace it.
+      await link(temporary, file);
+      return true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') return false;
+      throw error;
+    }
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
+}
+
+function validTask(record) {
+  return (
+    record &&
+    matches(record.kind, taskKind) &&
+    typeof record.createdAt === 'string' &&
+    isObject(record.input)
+  );
+}
+
+const newest = (key) => (a, b) =>
+  Date.parse(b[key]) - Date.parse(a[key]) || a.id.localeCompare(b.id);
+
+class TaskError extends Error {}
+
+async function readHpoiReview(directory, id) {
+  for (const status of [
+    'applied',
+    'dismissed',
+    'conflict',
+    'awaiting_user_review',
+  ]) {
+    const review = await readRecord(
+      join(directory, `review-${status}-${id}.json`),
+    );
+    if (review?.taskId === id && review.status === status) return review;
+  }
+}
+
+async function runLiveTool(directory, name, args) {
+  const rpcDirectory = join(directory, 'agent-rpc');
+  const session = await readRecord(join(rpcDirectory, 'session.json'));
+  if (
+    typeof session?.session !== 'string' ||
+    typeof session.expiresAt !== 'number' ||
+    session.expiresAt < Date.now()
+  ) {
+    throw new TaskError(
+      'Keep P-Spider open and enable live access in Settings → General → Agent. The app and MCP server must use the same inbox.',
+    );
+  }
+  if (name === 'get_library_download_route' && (session.liveActionProtocol ?? 1) < 2)
+    throw new TaskError('This tool requires an updated P-Spider desktop app. Launch the updated app with the same inbox.');
+  const readResult = async (id) => {
+    // Separate phase files let the app publish while this client holds a read handle on Windows.
+    for (const phase of ['result', 'executing', 'confirmation', 'progress']) {
+      const result = await readRecord(
+        join(rpcDirectory, `${phase}-${id}.json`),
+      );
+      if (result?.id !== id || result.session !== session.session) continue;
+      return {
+        id,
+        status: result.status,
+        updatedAt: result.updatedAt,
+        data: result.data,
+        message: result.message,
+      };
+    }
+  };
+  if (name === 'get_action_status') {
+    return (await readResult(args.id)) ?? { id: args.id, status: 'unknown' };
+  }
+
+  const id = randomUUID();
+  const requestFile = join(rpcDirectory, `call-${id}.json`);
+  const expiresAt = Date.now() + 8000;
+  const written = await writeOnce(requestFile, {
+    schemaVersion: 1,
+    id,
+    session: session.session,
+    method: name,
+    args,
+    expiresAt,
+  });
+  if (!written)
+    throw new TaskError('The live request could not be submitted. Try again.');
+  let lastResult;
+  try {
+    while (Date.now() < expiresAt) {
+      const result = await readResult(id);
+      if (result) {
+        lastResult = result;
+        if (result.status !== 'running') return result;
+        if (Date.now() >= expiresAt - 5000) return result;
+      }
+      await delay(200);
+    }
+    return (
+      lastResult ?? {
+        id,
+        status: 'unknown',
+        message:
+          'No acknowledgement from the app. Check get_action_status before sending the operation again.',
+      }
+    );
+  } finally {
+    await unlink(requestFile).catch(() => undefined);
+  }
+}
+
+async function runTool(directory, name, args) {
+  if (name === 'get_app_guide') return getAppGuide(args.topic, tools);
+  if (name === 'get_mcp_runtime_info') {
+    const session = await readRecord(join(directory, 'agent-rpc', 'session.json'));
+    const connected = typeof session?.expiresAt === 'number' && session.expiresAt >= Date.now();
+    return {
+      runtimeVersion: mcpRuntimeVersion,
+      tools: tools.map(({ name }) => name),
+      desktopLiveActionProtocol: connected ? session.liveActionProtocol ?? 1 : null,
+      reloadHint: 'After updating P-Spider, restart its desktop app and reconnect or restart the MCP client if its current session still lists the old tools. In a new session check runtimeVersion and the tool list.',
+    };
+  }
+  if (liveTools.some((entry) => entry.name === name))
+    return runLiveTool(directory, name, args);
+  const tasks = join(directory, 'agent-tasks');
+  const memories = join(directory, 'agent-memory');
+  const taskFile = (id) => join(tasks, `task-${id}.json`);
+  const resultFile = (id) => join(tasks, `result-${id}.json`);
+  const memoryFile = (id) => join(memories, `memory-${id}.json`);
+  const receivedFile = (id) => join(tasks, `received-${id}.json`);
+
+  if (name === 'list_agent_tasks') {
+    const records = (await listRecords(tasks, 'task-', taskId))
+      .filter(validTask)
+      .sort(newest('createdAt'));
+    const items = [];
+    for (const record of records) {
+      if (args.kind && record.kind !== args.kind) continue;
+      const { id, kind, createdAt, input } = record;
+      const result =
+        kind === 'correct_hpoi_match'
+          ? await readRecord(resultFile(id))
+          : await readRecord(memoryFile(id));
+      const review =
+        kind === 'correct_hpoi_match'
+          ? await readHpoiReview(tasks, id)
+          : undefined;
+      if (!args.includeCompleted && (result || review)) continue;
+      items.push({
+        id,
+        kind,
+        createdAt,
+        subject: input.article?.title ?? input.note?.slice(0, 100),
+        delivery:
+          kind === 'remember_image' && (await readRecord(receivedFile(id)))
+            ? 'read'
+            : undefined,
+        status:
+          review?.status ??
+          (result
+            ? kind === 'correct_hpoi_match'
+              ? 'proposal_submitted'
+              : 'saved'
+            : 'pending'),
+      });
+      if (items.length >= (args.limit ?? 10)) break;
+    }
+    return { tasks: items };
+  }
+
+  if (name === 'search_image_memories') {
+    const words = args.query?.trim().toLowerCase().split(/\s+/) ?? [];
+    const records = (await listRecords(memories, 'memory-', taskId))
+      .filter((record) => record.kind === 'image_memory')
+      .filter((record) => {
+        const searchable = [
+          record.title,
+          record.note,
+          record.summary,
+          record.image?.author,
+          record.image?.postUrl,
+          record.tags,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return words.every((word) => searchable.includes(word));
+      })
+      .sort(newest('savedAt'));
+    return { memories: records.slice(0, args.limit ?? 10) };
+  }
+
+  if (name === 'list_snapshots' || name === 'read_snapshot') {
+    if (name === 'read_snapshot' && args.id) {
+      const record = await readRecord(
+        join(directory, `p-spider-${args.id}.json`),
+      );
+      if (
+        record?.type === 'p-spider.snapshot' &&
+        record.id === args.id &&
+        (!args.page || record.page?.id === args.page)
+      )
+        return record;
+      throw new TaskError(
+        'No matching snapshot. Send a fresh snapshot using the paper plane.',
+      );
+    }
+    const records = (await listRecords(directory, 'p-spider-', slug))
+      .filter(
+        (record) =>
+          record.type === 'p-spider.snapshot' &&
+          (!args.page || record.page?.id === args.page),
+      )
+      .sort(newest('capturedAt'));
+    if (name === 'read_snapshot') {
+      if (records[0]) return records[0];
+      throw new TaskError(
+        'No matching snapshot. Send a fresh snapshot using the paper plane.',
+      );
+    }
+    return {
+      snapshots: records
+        .slice(0, args.limit ?? 10)
+        .map(({ id, page, capturedAt, appVersion }) => ({
+          id,
+          page,
+          capturedAt,
+          appVersion,
+        })),
+    };
+  }
+
+  const task = await readRecord(taskFile(args.id));
+  if (!validTask(task) || task.id !== args.id)
+    throw new TaskError('Task not found in this P-Spider inbox.');
+  if (name === 'read_agent_task') {
+    if (task.kind === 'remember_image') {
+      await writeOnce(receivedFile(task.id), {
+        schemaVersion: 1,
+        taskId: task.id,
+        receivedAt: new Date().toISOString(),
+      }).catch(() => undefined);
+      return task;
+    }
+    const proposal = await readRecord(resultFile(task.id));
+    const review = await readHpoiReview(tasks, task.id);
+    return {
+      ...task,
+      proposal,
+      review,
+      status: review?.status ?? (proposal ? 'proposal_submitted' : 'pending'),
+    };
+  }
+  if (name === 'propose_hpoi_match') {
+    if (task.kind !== 'correct_hpoi_match')
+      throw new TaskError('This task does not request an HPOI correction.');
+    if (task.input.currentMatch?.itemId === args.itemId)
+      throw new TaskError('This is already the article’s associated entry.');
+    const priorReview = await readHpoiReview(tasks, task.id);
+    if (
+      priorReview?.status === 'applied' ||
+      priorReview?.status === 'dismissed'
+    ) {
+      return {
+        taskId: task.id,
+        status: priorReview.status,
+        review: priorReview,
+      };
+    }
+    const proposal = {
+      schemaVersion: 1,
+      taskId: task.id,
+      kind: 'hpoi_proposal',
+      itemId: args.itemId,
+      reason: args.reason.trim(),
+    };
+    if (!(await writeOnce(resultFile(task.id), proposal))) {
+      const existing = await readRecord(resultFile(task.id));
+      if (existing?.taskId !== task.id || existing.itemId !== proposal.itemId) {
+        throw new TaskError(
+          'This task already has a proposal for a different entry.',
+        );
+      }
+    }
+    const deadline = Date.now() + 2300;
+    do {
+      const review = await readHpoiReview(tasks, task.id);
+      if (review) return { ...proposal, status: review.status, review };
+      await delay(200);
+    } while (Date.now() < deadline);
+    return { ...proposal, status: 'proposal_submitted' };
+  }
+  if (
+    task.kind !== 'remember_image' ||
+    typeof task.input.note !== 'string' ||
+    !isObject(task.input.image)
+  ) {
+    throw new TaskError('This task does not contain an image memory.');
+  }
+  await mkdir(memories, { recursive: true });
+  if ((await realpath(memories)) !== memories)
+    throw new TaskError('The memory directory must be inside the inbox.');
+  const memory = {
+    schemaVersion: 1,
+    id: task.id,
+    kind: 'image_memory',
+    savedAt: new Date().toISOString(),
+    title: args.title.trim(),
+    summary: args.summary?.trim(),
+    tags: [...new Set((args.tags ?? []).map((tag) => tag.trim()))],
+    note: task.input.note,
+    image: task.input.image,
+    capturedAt: task.createdAt,
+  };
+  if (await writeOnce(memoryFile(task.id), memory)) return memory;
+  const existing = await readRecord(memoryFile(task.id));
+  if (existing?.id === task.id && existing.kind === 'image_memory')
+    return existing;
+  throw new TaskError(
+    'The memory could not be saved because its destination is already occupied.',
+  );
+}
+
+export async function callTool(directory, name, args) {
+  const { properties, required } = tools.find(
+    (entry) => entry.name === name,
+  ).inputSchema;
+  if (
+    !isObject(args) ||
+    required.some((key) => !Object.hasOwn(args, key)) ||
+    Object.entries(args).some(
+      ([key, value]) =>
+        !Object.hasOwn(properties, key) || !matches(value, properties[key]),
+    )
+  ) {
+    return errorResult('Arguments must match the tool input schema.');
+  }
+  try {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(await runTool(directory, name, args)),
+        },
+      ],
+    };
+  } catch (error) {
+    return errorResult(
+      error instanceof TaskError
+        ? error.message
+        : 'The P-Spider inbox could not be accessed. Check the configured directory and its permissions.',
+    );
+  }
+}

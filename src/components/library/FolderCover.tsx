@@ -21,6 +21,19 @@ export const FolderCover: React.FC<Props> = React.memo(
   ({ name, coverPath, coverKind, className, wrapperClassName, onError }) => {
     const wrapper = wrapperClassName || 'w-full h-full';
 
+    if (coverPath && coverPath.startsWith('data:') && coverKind === 'image') {
+      return (
+        <div className={wrapper}>
+          <img
+            src={coverPath}
+            alt={name}
+            className={className || 'object-cover w-full h-full'}
+            onError={onError}
+          />
+        </div>
+      );
+    }
+
     if (coverPath && coverKind === 'image') {
       return (
         <LocalThumb

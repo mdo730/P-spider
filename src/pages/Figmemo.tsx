@@ -37,6 +37,7 @@ import dayjs from 'dayjs';
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -60,6 +61,8 @@ import {
   saveFigmemoPost,
   setArticleTags,
   setHpoiMatch,
+  onFigmemoHpoiChanged,
+  readFigmemoHpoiState,
   upsertMetaImageCount,
 } from '../services/figmemo';
 import { useFigmemoFavoritesStore } from '../stores/figmemo-favorites';
@@ -95,8 +98,12 @@ import { useTextSelectionMenu } from '../hooks/useTextSelectionMenu';
 import { LocalThumb } from '../components/library/LocalThumb';
 import hpoiIcon from '../assets/platform-icons/hpoi.png';
 import { HpoiMatchPanel } from '../components/figmemo/HpoiMatchPanel';
+import { HpoiAgentReview } from '../components/figmemo/HpoiAgentReview';
+import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
+import { registerAgentFigmemoTarget } from '../services/agent-figmemo';
+import type { FigmemoHpoiState } from '../services/figmemo';
 import { MakerOption, MakerPicker } from '../components/figmemo/MakerPicker';
-import { HpoiMatch, HPOI_MATCH_CATEGORY_IDS } from '../services/hpoi';
+import { HpoiMatch, HPOI_MATCH_CATEGORY_IDS, parseFigmemoFields } from '../services/hpoi';
 
 interface PostDetail {
   title: string;
@@ -115,6 +122,7 @@ const TAG_GROUPS: { key: string; options: string[] }[] = [
 ensureMediaProxy();
 
 const FIGMEMO_IMG_REFERER = 'https://fig-memo-r18.site/';
+const FIGMEMO_IMG_HEADERS = { Referer: FIGMEMO_IMG_REFERER };
 
 /** 远程图走本地流式代理（缩略图、大图预览同等处理） */
 function remoteFigImage(url?: string): string | undefined {
@@ -296,6 +304,16 @@ export const FigmemoPage: React.FC = () => {
     { path: string; name: string }[]
   >([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  useAgentSnapshotContext('figmemo', 'article', {
+    view: selected ? 'detail' : 'list',
+    loading: detailLoading,
+    selected: selected ? {
+      id: selected.postId,
+      title: selected.title,
+      url: selected.link,
+      hpoi: selected.hpoi ? { id: selected.hpoi.itemId, name: selected.hpoi.nameCN } : undefined,
+    } : undefined,
+  });
   const [saving, setSaving] = useState(false);
   const { openTextMenu, textMenu } = useTextSelectionMenu();
 
@@ -306,9 +324,40 @@ export const FigmemoPage: React.FC = () => {
   const relOf = (item: FigmemoListItem) => `fig-memo/${item.folderName}`;
 
   const selectedRef = useRef<FigmemoListItem | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
+
+  const matchRevision = useRef(0);
+  const syncHpoiMatch = useCallback((postId: string, match: FigmemoHpoiState) => {
+    const update = (item: FigmemoListItem) =>
+      item.postId === postId ? { ...item, ...match } : item;
+    if (selectedRef.current?.postId === postId) {
+      selectedRef.current = update(selectedRef.current);
+    }
+    if (openArticleCache) {
+      openArticleCache.item = update(openArticleCache.item);
+      openArticleCache.navList = openArticleCache.navList.map(update);
+    }
+    setSelected((item) => item ? update(item) : item);
+    setItems((prev) => prev.map(update));
+    setNavList((prev) => prev.map(update));
+  }, []);
+  useLayoutEffect(() => onFigmemoHpoiChanged.listen(({ postId, match }) => {
+    if (selectedRef.current?.postId === postId) matchRevision.current += 1;
+    syncHpoiMatch(postId, match);
+  }), [syncHpoiMatch]);
+
+  const selectedPostId = selected?.postId;
+  useEffect(() => {
+    if (!selectedPostId) return;
+    let disposed = false;
+    const revision = matchRevision.current;
+    void readFigmemoHpoiState(selectedPostId).then((match) => {
+      if (!disposed && revision === matchRevision.current) syncHpoiMatch(selectedPostId, match);
+    }).catch((error) => log.warn('读取 fig-memo 关联失败', error));
+    return () => { disposed = true; };
+  }, [selectedPostId, syncHpoiMatch]);
 
   /** 扫描文章目录里的有效图片（过滤 0 字节的损坏文件，避免裂图） */
   const scanLocalImages = useCallback(async (folderPath: string) => {
@@ -638,26 +687,36 @@ export const FigmemoPage: React.FC = () => {
   };
 
   // 关联/解除 hpoi 词条（同步详情、列表与导航快照，并落盘）
-  const applyHpoiMatch = async (hpoi: HpoiMatch | null) => {
-    if (!selected) return;
-    const next = hpoi || undefined;
-    setSelected({ ...selected, hpoi: next });
-    setItems((prev) =>
-      prev.map((it) =>
-        it.postId === selected.postId ? { ...it, hpoi: next } : it,
-      ),
-    );
-    setNavList((prev) =>
-      prev.map((it) =>
-        it.postId === selected.postId ? { ...it, hpoi: next } : it,
-      ),
-    );
+  const applyHpoiMatch = async (
+    hpoi: HpoiMatch | null,
+    expectedItemId?: number | null,
+    canWrite?: () => boolean,
+  ) => {
+    if (!selected || selectedRef.current?.postId !== selected.postId) return false;
     try {
-      await setHpoiMatch(selected, hpoi);
+      const isCurrent = () => selectedRef.current?.postId === selected.postId && (canWrite?.() ?? true);
+      return await setHpoiMatch(selected, hpoi, { expectedItemId, canWrite: isCurrent });
     } catch (err: unknown) {
       message.error(getErrorMessage(err) || 'hpoi 关联保存失败');
+      return false;
     }
   };
+
+  useLayoutEffect(() => {
+    if (!selected || !selected.categories?.some(({ id }) => HPOI_MATCH_CATEGORY_IDS.includes(id))) return;
+    return registerAgentFigmemoTarget({
+      postId: selected.postId,
+      title: selected.title,
+      url: selected.link,
+      product: parseFigmemoFields(selected.title, detail?.contentHtml),
+      readMatch: async () => (await readFigmemoHpoiState(selected.postId)).hpoi,
+      saveMatch: async (match, expectedItemId, canWrite) => {
+        const saved = await applyHpoiMatch(match, expectedItemId, canWrite);
+        if (saved) message.success(`智能体已更新 HPOI 关联：${match.nameCN}`);
+        return saved;
+      },
+    });
+  }, [selected, detail?.contentHtml, applyHpoiMatch, message]);
 
   const tagTotal = selected
     ? Object.values(selected.articleTags || {}).reduce(
@@ -932,7 +991,7 @@ export const FigmemoPage: React.FC = () => {
 
   // 保持缓存的 item 与当前 selected 同步（打标/收藏后回到文章仍是最新）
   useEffect(() => {
-    if (openArticleCache && selected) openArticleCache.item = selected;
+    if (openArticleCache && selected?.postId === openArticleCache.item.postId) openArticleCache.item = selected;
   }, [selected]);
 
   // 分页
@@ -1002,7 +1061,7 @@ export const FigmemoPage: React.FC = () => {
 
   const imageMenu = (media: PlatformMedia): MenuProps => ({
     items: [
-      ...imageMenuItems({ remoteUrl: media.url, postUrl }),
+      ...imageMenuItems({ remoteUrl: media.url, postUrl, headers: FIGMEMO_IMG_HEADERS }),
       ...(media.url
         ? [
             {
@@ -1021,7 +1080,7 @@ export const FigmemoPage: React.FC = () => {
       if (
         await handleImageMenuKey(
           key,
-          { remoteUrl: media.url, postUrl },
+          { remoteUrl: media.url, postUrl, headers: FIGMEMO_IMG_HEADERS },
           message,
         )
       ) {
@@ -1085,7 +1144,10 @@ export const FigmemoPage: React.FC = () => {
     return (
       <div className="flex flex-col h-screen">
         <PageHeader />
-        <div className="flex items-center gap-2 pb-3">
+        <div
+          data-guide="figmemo-detail-toolbar"
+          className="flex items-center gap-2 pb-3"
+        >
           <Button icon={<ArrowLeftOutlined />} onClick={goBack}>
             返回
           </Button>
@@ -1228,10 +1290,14 @@ export const FigmemoPage: React.FC = () => {
           HPOI_MATCH_CATEGORY_IDS.includes(c.id),
         ) && (
           <HpoiMatchPanel
+            key={selected.postId}
             item={selected}
             contentHtml={detail?.contentHtml}
             onConfirm={applyHpoiMatch}
             onClear={() => applyHpoiMatch(null)}
+            agentReview={
+              <HpoiAgentReview article={selected} contentHtml={detail?.contentHtml} onApply={applyHpoiMatch} />
+            }
           />
         )}
 
@@ -1239,7 +1305,10 @@ export const FigmemoPage: React.FC = () => {
         {/* 选中文字的右键菜单 */}
         {textMenu}
 
-        <div className="fixed right-6 bottom-6 z-50">
+        <div
+          data-guide="figmemo-floating-actions"
+          className="fixed right-6 bottom-6 z-50"
+        >
           <div className="relative flex flex-col items-end gap-3">
             {/* 标签浮窗：绝对定位于按钮上方，不占位；带进/出场动画 */}
             <div
@@ -1545,6 +1614,7 @@ export const FigmemoPage: React.FC = () => {
         <div className="shrink-0 flex">
           <button
             type="button"
+            data-guide="figmemo-sidebar-toggle"
             title={sidebarOpen ? '收起标签' : '展开标签'}
             onClick={() => setSidebarOpen((v) => !v)}
             className="self-center flex h-20 w-4 items-center justify-center rounded-md border-[1px] border-app-border-2 bg-app-surface text-app-text-4 shadow-sm transition-colors hover:bg-app-hover hover:text-ant-color-primary"
@@ -1561,7 +1631,10 @@ export const FigmemoPage: React.FC = () => {
           )}
         </div>
         <section className="flex-1 min-w-0 flex flex-col" aria-label="文章列表">
-          <div className="flex items-center flex-wrap gap-2 pb-3">
+          <div
+            data-guide="figmemo-toolbar"
+            className="flex items-center flex-wrap gap-2 pb-3"
+          >
             <Select
               placeholder="分类：全部"
               allowClear
@@ -1730,6 +1803,7 @@ export const FigmemoPage: React.FC = () => {
                     localPath: item.coverPath,
                     remoteUrl: item.coverUrl,
                     postUrl: item.link,
+                    headers: FIGMEMO_IMG_HEADERS,
                   };
                   const menu: MenuProps = {
                     items: [
@@ -1750,6 +1824,7 @@ export const FigmemoPage: React.FC = () => {
                       menu={menu}
                     >
                       <li
+                        data-guide="figmemo-article-card"
                         className="lib-card-cv bg-app-surface rounded-md border-[1px] border-app-border-1 overflow-hidden group cursor-pointer"
                         onClick={() => openPost(item, filtered)}
                       >
@@ -1860,7 +1935,10 @@ export const FigmemoPage: React.FC = () => {
       </div>
 
       {/* WD14 视觉识别：右下角两枚悬浮圆钮 + 进度 */}
-      <div className="fixed right-5 bottom-6 z-30 flex items-center gap-3">
+      <div
+        data-guide="figmemo-vision-tools"
+        className="fixed right-5 bottom-6 z-30 flex items-center gap-3"
+      >
         {visionProgress && (
           <div className="flex items-center gap-3 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
             <Progress

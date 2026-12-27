@@ -84,6 +84,21 @@ export const useSettingsStore = create(
             ...(state.app || {}),
           };
         }
+        if (version < 9) {
+          // 新版真机启动引导：老用户不强制弹出，仅在指南里可重新观看
+          state.guide = {
+            ...DEFAULT_SETTINGS.guide,
+            ...(state.guide || {}),
+            onboardingDone: true,
+          };
+        }
+        if (version < 10) {
+          // 失败下载任务自动重试开关（默认开启）
+          state.download = {
+            ...DEFAULT_SETTINGS.download,
+            ...(state.download || {}),
+          };
+        }
 
         return state;
       },

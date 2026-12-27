@@ -83,12 +83,14 @@ fn remap_path(path: &str, old_root: &str, new_root: &str) -> String {
     if old_root.is_empty() || new_root.is_empty() {
         return path.to_string();
     }
-    let old = old_root.replace('/', "\\");
-    let new = new_root.replace('/', "\\");
-    if let Some(head) = path.get(..old.len()) {
-        if head.eq_ignore_ascii_case(&old) {
-            return format!("{}{}", new, &path[old.len()..]);
-        }
+    if crate::library_merge::norm(path) == crate::library_merge::norm(old_root) {
+        return new_root.to_owned();
+    }
+    if let Some(relative) = crate::library_merge::backup::relative_to_root(old_root, path) {
+        return Path::new(new_root)
+            .join(relative)
+            .to_string_lossy()
+            .into_owned();
     }
     path.to_string()
 }
@@ -119,6 +121,7 @@ fn ensure_array<'a>(value: &'a mut Value, keys: &[&str]) -> &'a mut Vec<Value> {
 
 #[tauri::command]
 pub fn export_all_data(dest: String) -> Result<Value, String> {
+    use crate::library_merge::backup;
     let dir = app_dir();
     let root = current_root(&dir);
 
@@ -139,6 +142,12 @@ pub fn export_all_data(dest: String) -> Result<Value, String> {
         let mut f = fs::File::open(&path).map_err(|e| e.to_string())?;
         std::io::copy(&mut f, &mut zip).map_err(|e| format!("写入 {name} 失败：{e}"))?;
         included.push(json!({ "name": name, "size": size }));
+    }
+    if let Some(maps) = backup::read(&dir, &root)? {
+        zip.start_file(backup::ARCHIVE_NAME, opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&maps).map_err(|e| e.to_string())?;
+        included.push(json!({ "name": backup::ARCHIVE_NAME, "size": maps.len() }));
     }
 
     if included.is_empty() {
@@ -279,10 +288,16 @@ fn remap_library(value: &mut Value, old_root: &str, new_root: &str) -> usize {
         .and_then(|v| v.as_object_mut())
     {
         for covers in roots.values_mut() {
-            let Some(map) = covers.as_object_mut() else { continue };
+            let Some(map) = covers.as_object_mut() else {
+                continue;
+            };
             let keys: Vec<String> = map.keys().cloned().collect();
             for k in keys {
-                let p = map.get(&k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let p = map
+                    .get(&k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let mapped = remap_path(&p, old_root, new_root);
                 if Path::new(&mapped).is_file() {
                     map.insert(k, Value::String(mapped));
@@ -296,20 +311,20 @@ fn remap_library(value: &mut Value, old_root: &str, new_root: &str) -> usize {
     count
 }
 
-fn merge_library(
-    dst: &mut Value,
-    src: &Value,
-    old_root: &str,
-    new_root: &str,
-) -> (usize, usize) {
+fn merge_library(dst: &mut Value, src: &Value, old_root: &str, new_root: &str) -> (usize, usize) {
     let mut added = 0usize;
     let mut skipped = 0usize;
 
     let covers_dst = ensure_object(dst, &["state", "coversByRoot"]);
-    if let Some(src_covers) = src.pointer("/state/coversByRoot").and_then(|v| v.as_object()) {
+    if let Some(src_covers) = src
+        .pointer("/state/coversByRoot")
+        .and_then(|v| v.as_object())
+    {
         let dst_map = covers_dst.as_object_mut().expect("object");
         for (root_id, covers) in src_covers {
-            let Some(src_map) = covers.as_object() else { continue };
+            let Some(src_map) = covers.as_object() else {
+                continue;
+            };
             let entry = dst_map
                 .entry(root_id.clone())
                 .or_insert_with(|| Value::Object(Map::new()));
@@ -335,10 +350,15 @@ fn merge_library(
     }
 
     let cats_dst = ensure_object(dst, &["state", "categoriesByRoot"]);
-    if let Some(src_cats) = src.pointer("/state/categoriesByRoot").and_then(|v| v.as_object()) {
+    if let Some(src_cats) = src
+        .pointer("/state/categoriesByRoot")
+        .and_then(|v| v.as_object())
+    {
         let roots = cats_dst.as_object_mut().expect("object");
         for (root_id, cats) in src_cats {
-            let Some(src_arr) = cats.as_array() else { continue };
+            let Some(src_arr) = cats.as_array() else {
+                continue;
+            };
             let entry = roots
                 .entry(root_id.clone())
                 .or_insert_with(|| Value::Array(Vec::new()));
@@ -393,7 +413,10 @@ fn merge_library(
 }
 
 fn merge_subscriptions(dst: &mut Value, src: &Value) -> (usize, usize) {
-    let Some(src_arr) = src.pointer("/state/subscriptions").and_then(|v| v.as_array()) else {
+    let Some(src_arr) = src
+        .pointer("/state/subscriptions")
+        .and_then(|v| v.as_array())
+    else {
         return (0, 0);
     };
     let dst_arr = ensure_array(dst, &["state", "subscriptions"]);
@@ -478,6 +501,7 @@ fn merge_generic_json(existing: &str, incoming: &str) -> (Vec<u8>, usize, bool) 
 
 #[tauri::command]
 pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
+    use crate::library_merge::backup;
     let dir = app_dir();
     let new_root = current_root(&dir);
     let file = fs::File::open(&src).map_err(|e| format!("打开数据包失败：{e}"))?;
@@ -616,7 +640,11 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
                 let mut dst: Value = serde_json::from_str(&existing).unwrap_or_else(|_| json!({}));
                 let (a1, s1) = merge_array_by_id(&mut dst, &srcv, &["state", "entries"]);
                 let (a2, s2) = merge_array_by_id(&mut dst, &srcv, &["state", "libraries"]);
-                (a1 + a2, s1 + s2, serde_json::to_vec_pretty(&dst).unwrap_or_default())
+                (
+                    a1 + a2,
+                    s1 + s2,
+                    serde_json::to_vec_pretty(&dst).unwrap_or_default(),
+                )
             };
             stat.added = added;
             stat.skipped = skipped;
@@ -648,6 +676,27 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
         stats.push(stat);
     }
 
+    let maps = match archive.by_name(backup::ARCHIVE_NAME) {
+        Ok(mut entry) => {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Some(
+                serde_json::from_slice::<backup::Backup>(&bytes)
+                    .map_err(|e| format!("合并映射解析失败：{e}"))?,
+            )
+        }
+        Err(zip::result::ZipError::FileNotFound) => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(maps) = &maps {
+        let (added, skipped) = backup::import(&dir, &old_root, &new_root, maps, true)?;
+        stats.push(MergeStat {
+            name: backup::ARCHIVE_NAME.to_owned(),
+            added,
+            skipped,
+            changed: added > 0,
+        });
+    }
     if !dry_run {
         let stamp = format!(".bak-import-{}", now_ms());
         for (name, bytes) in &pending {
@@ -656,6 +705,15 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
                 let _ = fs::copy(&target, dir.join(format!("{}{}", name, stamp)));
             }
             write_atomic(&target, bytes)?;
+        }
+        if let Some(maps) = &maps {
+            let stat = stats.last_mut().expect("合并映射导入预览");
+            if stat.changed {
+                let (added, skipped) = backup::import(&dir, &old_root, &new_root, maps, false)?;
+                stat.added = added;
+                stat.skipped = skipped;
+                stat.changed = added > 0;
+            }
         }
         // history.db 是 downloads.jsonl 的派生索引，导入后必须重建
         if pending.iter().any(|(n, _)| n == "downloads.jsonl") {
@@ -723,8 +781,14 @@ mod tests {
 
         import_all_data(zip_path.to_string_lossy().to_string(), false).unwrap();
         let merged = fs::read_to_string(app.join("downloads.jsonl")).unwrap();
-        assert!(merged.contains("E:\\\\p-spider-download\\\\a\\\\1.jpg"), "merged: {merged}");
-        assert!(merged.contains("E:\\\\p-spider-download\\\\b\\\\2.jpg"), "lost local: {merged}");
+        assert!(
+            merged.contains("E:\\\\p-spider-download\\\\a\\\\1.jpg"),
+            "merged: {merged}"
+        );
+        assert!(
+            merged.contains("E:\\\\p-spider-download\\\\b\\\\2.jpg"),
+            "lost local: {merged}"
+        );
 
         let again = import_all_data(zip_path.to_string_lossy().to_string(), true).unwrap();
         assert_eq!(again["totalAdded"], 0, "not idempotent: {again}");

@@ -6,6 +6,7 @@ import {
   FileFilled,
   FolderFilled,
   PauseOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import { dialog, fs, path, shell } from '@tauri-apps/api';
 import { App, Avatar, Progress } from 'antd';
@@ -50,6 +51,7 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
       pauseDownloadTask,
       unpauseDownloadTask,
       redownloadTask,
+      stopAutoRetryTask,
     } = useDownloadStore((s) => ({
       removeDownloadTask: s.removeDownloadTask,
       pauseDownloadTask: s.pauseDownloadTask,
@@ -57,13 +59,25 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
       batchRemoveDownloadTasks: s.batchRemoveDownloadTasks,
       redownloadTask: s.redownloadTask,
       batchRedownloadTask: s.batchRedownloadTask,
+      stopAutoRetryTask: s.stopAutoRetryTask,
     }));
     const actionRedownload: TaskAction = {
       name: '重新下载',
       onClick: async () => {
         try {
           await redownloadTask(t.gid);
-          message.success('已开始重新下载该任务');
+          const still = useDownloadStore
+            .getState()
+            .downloadTasks.find((x) => x.gid === t.gid);
+          if (
+            still &&
+            still.status === 'error' &&
+            (still.nextRetryAt ?? 0) > Date.now()
+          ) {
+            message.info('已加入重试队列，将在冷却结束后自动重试');
+          } else {
+            message.success('已开始重新下载该任务');
+          }
         } catch (err) {
           log.error(err);
           dialog.message('无法重新下载文件', {
@@ -91,6 +105,16 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
       },
       icon: <CaretRightFilled />,
       primary: true,
+    };
+
+    const actionStopRetry: TaskAction = {
+      name: '停止重试',
+      onClick: async () => {
+        stopAutoRetryTask(t.gid);
+        message.success('已停止自动重试，可稍后手动重新下载');
+      },
+      icon: <StopOutlined />,
+      primary: false,
     };
 
     const actionDelete: TaskAction = {
@@ -144,9 +168,19 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
       icon: <FolderFilled />,
     };
 
+    const errorActions: TaskAction[] = [
+      actionRedownload,
+      ...(!t.autoRetryDisabled &&
+      ((t.ariaRetryCountRemains ?? 0) > 0 || !!t.retryingAt)
+        ? [actionStopRetry]
+        : []),
+      actionDelete,
+    ];
+
     return (
       <div
         role="listitem"
+        data-agent-snapshot-id={t.gid}
         className="bg-app-surface border-[1px] border-app-border-3 rounded-md flex overflow-hidden"
       >
         <a
@@ -224,10 +258,7 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
                         R.equals('paused'),
                         R.always([actionUnpause, actionDelete]),
                       ],
-                      [
-                        R.equals('error'),
-                        R.always([actionRedownload, actionDelete]),
-                      ],
+                      [R.equals('error'), R.always(errorActions)],
                       [
                         R.equals('complete'),
                         R.always([

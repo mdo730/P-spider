@@ -22,6 +22,12 @@ import {
 import { FolderDetail } from '../components/library/FolderDetail';
 import { FolderGrid } from '../components/library/FolderGrid';
 import {
+  SAMPLE_LIBRARY_CATEGORIES,
+  SAMPLE_LIBRARY_FOLDERS,
+  SampleFolderDetail,
+} from '../components/library/SampleLibrary';
+import { useRealGuideStore } from '../stores/real-guide';
+import {
   EMPTY_CATEGORIES,
   collectCategorySubtree,
   useLibraryStore,
@@ -36,6 +42,9 @@ import {
   summarizeLibraryRootProgressive,
   writeRootSummaryCache,
 } from '../utils/library';
+
+import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
+import { onAgentLibraryChanged } from '../services/agent-library';
 
 /** 本地库：分类管理 saveDirBase 下的一级文件夹，浏览已下载媒体 */
 export const LibraryPage: React.FC = () => {
@@ -76,10 +85,24 @@ export const LibraryPage: React.FC = () => {
   }, [scanning]);
   const [keyword, setKeyword] = useState('');
   const [opened, setOpened] = useState<LibraryRootFolder | null>(null);
+  // 空库 / 本地库引导时展示示例文件夹，不读写磁盘
+  const libraryGuideActive = useRealGuideStore((s) => s.tour?.id === 'library');
+  const sampleMode =
+    !loading &&
+    activeRootId === DEFAULT_ROOT_ID &&
+    (rootFolders.length === 0 || libraryGuideActive);
   /** 进详情时的文件夹顺序快照：打标签会让当前文件夹退出筛选，但上/下仍按快照走 */
   const [navFolders, setNavFolders] = useState<LibraryRootFolder[]>([]);
   const [subStack, setSubStack] = useState<LibrarySubFolder[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  useAgentSnapshotContext('library', 'library', {
+    view: opened ? 'folder' : sampleMode ? 'sample' : 'root',
+    folder: opened && !opened.sample
+      ? { name: opened.name, path: opened.path, platform: opened.platform }
+      : undefined,
+    subfolder: opened && !opened.sample ? subStack[subStack.length - 1]?.path : undefined,
+    scanning,
+  });
 
   const [addOpen, setAddOpen] = useState(false);
   const [newRootName, setNewRootName] = useState('');
@@ -219,33 +242,53 @@ export const LibraryPage: React.FC = () => {
     };
   }, [loadFolders]);
 
+  useEffect(() => onAgentLibraryChanged.listen(({ rootIds, removed }) => {
+    if (!rootIds.includes(activeRootId)) return;
+    if (removed?.rootId === activeRootId && opened?.name === removed.folderName) {
+      setOpened(null);
+      setSubStack([]);
+    }
+    void loadFolders(false);
+  }), [activeRootId, loadFolders, opened?.name]);
+
+  const displayCategories = useMemo(
+    () => (sampleMode ? [...SAMPLE_LIBRARY_CATEGORIES, ...categories] : categories),
+    [sampleMode, categories],
+  );
+  const allRootFolders = useMemo(
+    () => (sampleMode ? [...SAMPLE_LIBRARY_FOLDERS, ...rootFolders] : rootFolders),
+    [sampleMode, rootFolders],
+  );
+
   const counts = useMemo(() => {
-    const assigned = new Set(categories.flatMap((c) => c.folders));
+    const assigned = new Set(displayCategories.flatMap((c) => c.folders));
     const byId: Record<string, number> = {};
-    for (const category of categories) {
-      const subtree = collectCategorySubtree(categories, category.id);
-      byId[category.id] = rootFolders.filter((folder) =>
-        categories.some(
+    for (const category of displayCategories) {
+      const subtree = collectCategorySubtree(displayCategories, category.id);
+      byId[category.id] = allRootFolders.filter((folder) =>
+        displayCategories.some(
           (c) => subtree.has(c.id) && c.folders.includes(folder.name),
         ),
       ).length;
     }
     return {
-      all: rootFolders.length,
-      unclassified: rootFolders.filter((f) => !assigned.has(f.name)).length,
+      all: allRootFolders.length,
+      unclassified: allRootFolders.filter((f) => !assigned.has(f.name)).length,
       byId,
     };
-  }, [rootFolders, categories]);
+  }, [allRootFolders, displayCategories]);
 
   const filteredFolders = useMemo(() => {
-    let list = rootFolders;
+    let list = allRootFolders;
     if (selectedId === UNCLASSIFIED_CATEGORY_ID) {
-      const assigned = new Set(categories.flatMap((c) => c.folders));
+      const assigned = new Set(displayCategories.flatMap((c) => c.folders));
       list = list.filter((f) => !assigned.has(f.name));
     } else if (selectedId !== ALL_CATEGORY_ID) {
-      const subtree = collectCategorySubtree(categories, selectedId);
+      const subtree = collectCategorySubtree(displayCategories, selectedId);
       list = list.filter((f) =>
-        categories.some((c) => subtree.has(c.id) && c.folders.includes(f.name)),
+        displayCategories.some(
+          (c) => subtree.has(c.id) && c.folders.includes(f.name),
+        ),
       );
     }
     const kw = keyword.trim().toLowerCase();
@@ -253,7 +296,7 @@ export const LibraryPage: React.FC = () => {
       list = list.filter((f) => f.name.toLowerCase().includes(kw));
     }
     return list;
-  }, [rootFolders, categories, selectedId, keyword]);
+  }, [allRootFolders, displayCategories, selectedId, keyword]);
 
   const handleSelectCategory = (id: string) => {
     setSelectedId(id);
@@ -346,8 +389,12 @@ export const LibraryPage: React.FC = () => {
               selectedId={selectedId}
               onSelect={handleSelectCategory}
               counts={counts}
+              categories={displayCategories}
               header={
-                <div className="flex items-center gap-1">
+                <div
+                  data-guide="library-roots"
+                  className="flex items-center gap-1"
+                >
                   <Select
                     size="small"
                     className="flex-1 min-w-0"
@@ -377,6 +424,7 @@ export const LibraryPage: React.FC = () => {
           )}
           <button
             type="button"
+            data-guide="library-sidebar-toggle"
             aria-label={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
             title={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
             onClick={() => setSidebarCollapsed((v) => !v)}
@@ -404,35 +452,61 @@ export const LibraryPage: React.FC = () => {
               </div>
             )}
             {opened ? (
-              <FolderDetail
-                dir={currentDir}
-                rootId={activeRootId}
-                rootPath={rootPath}
-                isExternal={isExternal}
-                rootFolderName={opened.name}
-                hasPrevFolder={openedIndex > 0}
-                hasNextFolder={
-                  openedIndex >= 0 && openedIndex < navFolders.length - 1
-                }
-                onPrevFolder={goPrevFolder}
-                onNextFolder={goNextFolder}
-                onOpenFolder={(folder) =>
-                  setSubStack((prev) => [...prev, folder])
-                }
-              />
+              opened.sample ? (
+                <SampleFolderDetail
+                  folder={opened}
+                  hasPrev={openedIndex > 0}
+                  hasNext={
+                    openedIndex >= 0 && openedIndex < navFolders.length - 1
+                  }
+                  onPrev={goPrevFolder}
+                  onNext={goNextFolder}
+                />
+              ) : (
+                <FolderDetail
+                  dir={currentDir}
+                  rootId={activeRootId}
+                  rootPath={rootPath}
+                  isExternal={isExternal}
+                  rootFolderName={opened.name}
+                  hasPrevFolder={openedIndex > 0}
+                  hasNextFolder={
+                    openedIndex >= 0 && openedIndex < navFolders.length - 1
+                  }
+                  onPrevFolder={goPrevFolder}
+                  onNextFolder={goNextFolder}
+                  onOpenFolder={(folder) =>
+                    setSubStack((prev) => [...prev, folder])
+                  }
+                />
+              )
             ) : (
-              <FolderGrid
-                rootId={activeRootId}
-                rootPath={rootPath}
-                isExternal={isExternal}
-                folders={filteredFolders}
-                loading={loading}
-                scanProgress={progressDelayed ? scanProgress : null}
-                keyword={keyword}
-                onKeywordChange={setKeyword}
-                onOpen={openFolder}
-                onRefresh={() => loadFolders(true)}
-              />
+              <>
+                {sampleMode && (
+                  <div
+                    data-guide="library-samples"
+                    className="mb-2 rounded-md border border-dashed border-app-border-2 bg-app-surface-2 px-3 py-2 text-xs leading-relaxed text-app-text-5"
+                  >
+                    {rootFolders.length === 0
+                      ? '当前本地库还没有真实内容，先显示 3 个示例文件夹帮你了解界面；下载或出现真实内容后示例会自动隐藏。'
+                      : '当前正在播放本地库引导，临时显示 3 个示例文件夹；退出引导后示例会自动隐藏。'}
+                  </div>
+                )}
+                <div className="flex-1 min-h-0">
+                  <FolderGrid
+                    rootId={activeRootId}
+                    rootPath={rootPath}
+                    isExternal={isExternal}
+                    folders={filteredFolders}
+                    loading={loading}
+                    scanProgress={progressDelayed ? scanProgress : null}
+                    keyword={keyword}
+                    onKeywordChange={setKeyword}
+                    onOpen={openFolder}
+                    onRefresh={() => loadFolders(true)}
+                  />
+                </div>
+              </>
             )}
           </section>
         </div>

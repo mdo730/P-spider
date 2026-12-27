@@ -125,6 +125,8 @@ const FOLDER_PAGE_SIZE = 60;
 const MEDIA_PAGE_SIZE = 120;
 
 /** 本地库一级文件夹网格：封面 + 名称 + 标签（多标签）+ 属性 + 多选批量 */
+import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
+
 export const FolderGrid: React.FC<Props> = ({
   rootId,
   rootPath,
@@ -416,6 +418,18 @@ export const FolderGrid: React.FC<Props> = ({
     allSelected: mediaAllSelected,
   } = useSelection(pagedMedia.map((f) => f.path));
 
+  useAgentSnapshotContext('library', 'selection', {
+    folders: selectMode && visualSelected.length === 0
+      ? selectedFolders.filter((folder) => !folder.sample).slice(0, 12).map((folder) => ({
+          name: folder.name,
+          path: folder.path,
+          platform: folder.platform,
+        }))
+      : [],
+    paths: selectMode && visualSelected.length > 0 ? [...mediaSelected].slice(0, 12) : [],
+    total: selectMode ? (visualSelected.length > 0 ? mediaSelectedCount : selectedCount) : 0,
+  });
+
   useEffect(() => {
     setMediaPage(1);
   }, [visualSelected, visualRule]);
@@ -581,7 +595,10 @@ export const FolderGrid: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center flex-wrap gap-2 pb-2">
+      <div
+        data-guide="library-toolbar"
+        className="flex items-center flex-wrap gap-2 pb-2"
+      >
         <Input
           allowClear
           value={keyword}
@@ -595,6 +612,7 @@ export const FolderGrid: React.FC<Props> = ({
         </span>
         <span className="ml-auto" />
         <Button
+          data-guide="library-select-btn"
           type={selectMode ? 'primary' : 'default'}
           onClick={toggleSelectMode}
         >
@@ -847,7 +865,11 @@ export const FolderGrid: React.FC<Props> = ({
                   onCreateAndAdd={() => openCreateModal([folder.name])}
                   onShowProps={() => setPropsTarget(folder)}
                   onClearVisual={() => clearFoldersVisual([folder.path])}
-                  recognized={recognizedFolders.has(folder.name.toLowerCase())}
+                  recognized={
+                    folder.sample
+                      ? !!folder.sampleRecognized
+                      : recognizedFolders.has(folder.name.toLowerCase())
+                  }
                 />
               ))}
               {loading && (
@@ -981,9 +1003,13 @@ const FolderCard: React.FC<FolderCardProps> = ({
   onClearVisual,
   recognized,
 }) => {
-  const categoryIds = useLibraryStore((s) =>
+  const isSample = folder.sample === true;
+  const storeCategoryIds = useLibraryStore((s) =>
     s.getFolderCategoryIds(rootId, folder.name),
   );
+  const categoryIds = isSample
+    ? folder.sampleCategoryIds || []
+    : storeCategoryIds;
   const coverOverride = useLibraryStore(
     (s) => s.coversByRoot[rootId]?.[folder.name],
   );
@@ -1007,37 +1033,52 @@ const FolderCard: React.FC<FolderCardProps> = ({
   };
   const effectiveCover = coverOverrideFailed ? undefined : coverOverride;
 
-  const menuItems: MenuProps['items'] = [
-    { key: 'open', label: '打开', icon: <FolderOpenOutlined /> },
-    { key: 'reveal', label: '在资源管理器中打开' },
-    { type: 'divider' },
-    {
-      key: 'tags',
-      label: '标签',
-      children: [
-        ...buildCategoryItems(categories, 'tag:', null, categoryIds),
-        ...(categories.length ? [{ type: 'divider' as const }] : []),
-        { key: 'newtag', label: '新建标签并添加…', icon: <PlusOutlined /> },
-      ],
-    },
-    { type: 'divider' },
-    { key: 'props', label: '属性', icon: <InfoCircleOutlined /> },
-    { key: 'clearVisual', label: '清除视觉标签', icon: <DeleteOutlined /> },
-    ...(coverOverride
-      ? [
-          { type: 'divider' as const },
-          {
-            key: 'resetCover',
-            label: '恢复默认缩略图',
-            icon: <ReloadOutlined />,
-          },
-        ]
-      : []),
-  ];
+  const menuItems: MenuProps['items'] = isSample
+    ? [
+        {
+          key: 'open',
+          label: '打开示例文件夹',
+          icon: <FolderOpenOutlined />,
+        },
+        { key: 'props', label: '属性（示例）', icon: <InfoCircleOutlined /> },
+      ]
+    : [
+        { key: 'open', label: '打开', icon: <FolderOpenOutlined /> },
+        { key: 'reveal', label: '在资源管理器中打开' },
+        { type: 'divider' },
+        {
+          key: 'tags',
+          label: '标签',
+          children: [
+            ...buildCategoryItems(categories, 'tag:', null, categoryIds),
+            ...(categories.length ? [{ type: 'divider' as const }] : []),
+            { key: 'newtag', label: '新建标签并添加…', icon: <PlusOutlined /> },
+          ],
+        },
+        { type: 'divider' },
+        { key: 'props', label: '属性', icon: <InfoCircleOutlined /> },
+        { key: 'clearVisual', label: '清除视觉标签', icon: <DeleteOutlined /> },
+        ...(coverOverride
+          ? [
+              { type: 'divider' as const },
+              {
+                key: 'resetCover',
+                label: '恢复默认缩略图',
+                icon: <ReloadOutlined />,
+              },
+            ]
+          : []),
+      ];
 
   const onMenuClick: MenuProps['onClick'] = ({ key, domEvent }) => {
     domEvent.stopPropagation();
     if (key === 'open') return onOpen();
+    if (isSample) {
+      if (key === 'props') {
+        message.info('这是示例文件夹，仅用于演示');
+      }
+      return;
+    }
     if (key === 'reveal') return onReveal();
     if (key === 'newtag') return onCreateAndAdd();
     if (key === 'props') return onShowProps();
@@ -1060,6 +1101,7 @@ const FolderCard: React.FC<FolderCardProps> = ({
   return (
     <Dropdown trigger={['contextMenu']} menu={menu}>
       <li
+        data-guide={isSample ? 'library-sample-folder' : 'library-folder-card'}
         className={`lib-card-cv relative bg-app-surface rounded-md border-[1px] overflow-hidden group ${
           selectMode && selected
             ? 'border-ant-color-primary ring-1 ring-ant-color-primary'
@@ -1112,6 +1154,11 @@ const FolderCard: React.FC<FolderCardProps> = ({
           </span>
         )}
         <PlatformBadge platform={platform} />
+        {isSample && (
+          <span className="absolute left-1 bottom-1 rounded bg-black/55 px-1 text-[10px] leading-4 text-white">
+            示例
+          </span>
+        )}
       </li>
     </Dropdown>
   );

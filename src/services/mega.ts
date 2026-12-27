@@ -1,5 +1,5 @@
 import { getErrorMessage } from '../utils/error';
-import { fs, invoke, notification, path } from '@tauri-apps/api';
+import { invoke, notification, path } from '@tauri-apps/api';
 import { listen } from '@tauri-apps/api/event';
 import { nanoid } from 'nanoid';
 import MediaType from '../enums/MediaType';
@@ -9,6 +9,7 @@ import { useAppStateStore } from '../stores/app-state';
 import { prepareArchiverPostDir, useDownloadStore } from '../stores/download';
 import { useSettingsStore } from '../stores/settings';
 import { AriaStatus } from '../utils/aria2';
+import { routedDownloadDir, withDownloadWrite } from './download-routing';
 
 /**
  * MEGA 公开链接自动下载（自研 Rust 解码，不走 aria2）。
@@ -87,6 +88,16 @@ export async function downloadMegaLink(
   post: PlatformPost,
   dir: string,
 ): Promise<void> {
+  return withDownloadWrite(async () => {
+    const target = await routedDownloadDir(
+      useSettingsStore.getState().download.saveDirBase,
+      dir, post.source || 'pawchive', post.creator,
+    );
+    await downloadMegaToFolder(url, post, target);
+  });
+}
+
+async function downloadMegaToFolder(url: string, post: PlatformPost, dir: string): Promise<void> {
   await ensureProgressListener();
   const store = useDownloadStore.getState();
   const gid = `mega:${nanoid()}`;
@@ -188,7 +199,6 @@ async function drain(): Promise<void> {
     try {
       const { dir } = await prepareArchiverPostDir(job.post);
       const megaDir = await path.join(dir, 'mega');
-      await fs.createDir(megaDir, { recursive: true });
       await downloadMegaLink(job.url, job.post, megaDir);
       notification.sendNotification({
         title: 'MEGA 下载完成',

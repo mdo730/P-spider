@@ -29,6 +29,8 @@ export interface Settings_V2 {
     sameFileSkip: boolean;
     /** GIF(animated_gif) 下载后自动用 ffmpeg 转成真实 .gif（需系统装有 ffmpeg；默认关闭） */
     gifToRealGif?: boolean;
+    /** 失败下载任务后台自动重试（默认开启） */
+    autoRetryFailed?: boolean;
   };
   app: {
     writeLogs: boolean;
@@ -73,8 +75,18 @@ export interface Settings_V3 extends Settings_V2 {
   };
   /** 使用指南 */
   guide?: {
-    /** 启动时自动打开使用指南（默认 true；用户勾「不再显示」后置 false） */
+    /** 旧版假界面新手引导自动打开标记（已弃用，保留兼容） */
     showOnStart?: boolean;
+    /** 新版真机启动引导是否已完成（false=首次启动自动播放；老用户迁移时置 true） */
+    onboardingDone?: boolean;
+  };
+  /** 用户选择的智能体快照收件目录，空值时复制到剪贴板。 */
+  agentSnapshot?: {
+    directory?: string;
+    allowLiveAccess?: boolean;
+    allowDownloadActions?: boolean;
+    allowHpoiMatchActions?: boolean;
+    libraryPermission?: 'read' | 'confirm' | 'full';
   };
   /** 订阅页展示 */
   subscription?: {

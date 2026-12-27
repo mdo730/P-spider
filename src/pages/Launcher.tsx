@@ -39,6 +39,7 @@ import {
   LauncherTagSidebar,
 } from '../components/launcher/LauncherTagSidebar';
 import {
+  DEFAULT_LAUNCHER_LIBRARY_ID,
   LauncherDragPayload,
   LauncherEntry,
   LauncherEntryKind,
@@ -46,6 +47,7 @@ import {
   collectTagSubtree,
   useLauncherStore,
 } from '../stores/launcher';
+import { useRealGuideStore } from '../stores/real-guide';
 import { DropTarget, hitTestTarget, isTauri } from '../utils/drop-target';
 import { cacheImageFile } from '../utils/image-cache';
 import { showInFolder } from '../utils/shell';
@@ -66,6 +68,67 @@ type TagEditState =
   | { mode: 'rename'; tag: LauncherTag };
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|ico)$/i;
+
+/** 启动器为空（新用户）或播放引导时展示的示例标签与启动项（不读写磁盘） */
+const SAMPLE_LAUNCHER_TAGS: LauncherTag[] = [
+  {
+    id: 'sample-launcher-tag-tool',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    name: '示例·工具',
+    parentId: null,
+    order: -2,
+  },
+  {
+    id: 'sample-launcher-tag-game',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    name: '示例·游戏',
+    parentId: null,
+    order: -1,
+  },
+  {
+    id: 'sample-launcher-tag-game-pc',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    name: '单机',
+    parentId: 'sample-launcher-tag-game',
+    order: 0,
+  },
+];
+
+const SAMPLE_LAUNCHER_ENTRIES: LauncherEntry[] = [
+  {
+    id: 'sample-launcher-entry-tool',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    path: 'sample://launcher/tool.exe',
+    name: '示例工具',
+    kind: 'exe',
+    iconMode: 'auto',
+    tagIds: ['sample-launcher-tag-tool'],
+    order: -3,
+    createdAt: 0,
+  },
+  {
+    id: 'sample-launcher-entry-folder',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    path: 'sample://launcher/folder',
+    name: '示例文件夹',
+    kind: 'folder',
+    iconMode: 'auto',
+    tagIds: [],
+    order: -2,
+    createdAt: 0,
+  },
+  {
+    id: 'sample-launcher-entry-shortcut',
+    libraryId: DEFAULT_LAUNCHER_LIBRARY_ID,
+    path: 'sample://launcher/shortcut.lnk',
+    name: '示例快捷方式',
+    kind: 'shortcut',
+    iconMode: 'auto',
+    tagIds: ['sample-launcher-tag-game-pc'],
+    order: -1,
+    createdAt: 0,
+  },
+];
 
 function isImagePath(filePath: string): boolean {
   return IMAGE_EXT.test(filePath);
@@ -144,6 +207,18 @@ export const LauncherPage: React.FC = () => {
   const activeTags = useMemo(
     () => tags.filter((t) => t.libraryId === activeLibraryId),
     [tags, activeLibraryId],
+  );
+  const launcherGuideActive = useRealGuideStore((s) => s.tour?.id === 'launcher');
+  const showSamples =
+    (activeEntries.length === 0 && activeTags.length === 0) ||
+    (launcherGuideActive && activeEntries.length === 0);
+  const displayEntries = useMemo(
+    () => (showSamples ? [...SAMPLE_LAUNCHER_ENTRIES, ...activeEntries] : activeEntries),
+    [showSamples, activeEntries],
+  );
+  const displayTags = useMemo(
+    () => (showSamples ? [...SAMPLE_LAUNCHER_TAGS, ...activeTags] : activeTags),
+    [showSamples, activeTags],
   );
 
   // 切库后回到「全部」，避免停在上一个库的标签上
@@ -313,37 +388,37 @@ export const LauncherPage: React.FC = () => {
   }, []);
 
   const tagById = useMemo(
-    () => new Map(activeTags.map((t) => [t.id, t])),
-    [activeTags],
+    () => new Map(displayTags.map((t) => [t.id, t])),
+    [displayTags],
   );
 
   const subtreeMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
-    for (const tag of activeTags) {
-      map.set(tag.id, collectTagSubtree(activeTags, tag.id));
+    for (const tag of displayTags) {
+      map.set(tag.id, collectTagSubtree(displayTags, tag.id));
     }
     return map;
-  }, [activeTags]);
+  }, [displayTags]);
 
   const sortedEntries = useMemo(
-    () => [...activeEntries].sort((a, b) => a.order - b.order),
-    [activeEntries],
+    () => [...displayEntries].sort((a, b) => a.order - b.order),
+    [displayEntries],
   );
 
   const counts = useMemo(() => {
     const byId: Record<string, number> = {};
-    for (const tag of activeTags) {
+    for (const tag of displayTags) {
       const subtree = subtreeMap.get(tag.id) || new Set([tag.id]);
-      byId[tag.id] = activeEntries.filter((e) =>
+      byId[tag.id] = displayEntries.filter((e) =>
         e.tagIds.some((id) => subtree.has(id)),
       ).length;
     }
     return {
-      all: activeEntries.length,
-      unclassified: activeEntries.filter((e) => e.tagIds.length === 0).length,
+      all: displayEntries.length,
+      unclassified: displayEntries.filter((e) => e.tagIds.length === 0).length,
       byId,
     };
-  }, [activeEntries, activeTags, subtreeMap]);
+  }, [displayEntries, displayTags, subtreeMap]);
 
   const filtered = useMemo(() => {
     let list = sortedEntries;
@@ -652,7 +727,10 @@ export const LauncherPage: React.FC = () => {
   };
 
   const librarySwitcher = (
-    <div className="flex items-center gap-1 px-2 py-2 border-b-[1px] border-app-border-1">
+    <div
+      data-guide="launcher-library-switcher"
+      className="flex items-center gap-1 px-2 py-2 border-b-[1px] border-app-border-1"
+    >
       <Select
         size="small"
         className="flex-1 min-w-0"
@@ -682,7 +760,7 @@ export const LauncherPage: React.FC = () => {
       <div className="flex-1 min-h-0 flex gap-2 pb-4">
         {!sidebarCollapsed && (
           <LauncherTagSidebar
-            tags={activeTags}
+            tags={displayTags}
             selectedId={selectedTagId}
             onSelect={(id) => {
               if (suppressClickRef.current) return;
@@ -707,6 +785,7 @@ export const LauncherPage: React.FC = () => {
         )}
         <button
           type="button"
+          data-guide="launcher-sidebar-toggle"
           aria-label={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
           title={sidebarCollapsed ? '展开标签树' : '折叠标签树'}
           onClick={() => setSidebarCollapsed((v) => !v)}
@@ -718,7 +797,20 @@ export const LauncherPage: React.FC = () => {
           className="flex-1 min-w-0 flex flex-col"
           aria-label="启动器内容"
         >
-          <div className="flex flex-wrap items-center gap-2 pb-2">
+          {showSamples && (
+            <div
+              data-guide="launcher-samples"
+              className="mb-2 rounded-md border border-dashed border-app-border-2 bg-app-surface-2 px-3 py-2 text-xs leading-relaxed text-app-text-5"
+            >
+              {activeEntries.length === 0
+                ? '当前启动器还没有启动项，先显示 3 个示例启动项帮你了解界面；添加真实启动项后示例会自动隐藏。'
+                : '当前正在播放启动器引导，临时显示 3 个示例启动项；退出引导后示例会自动隐藏。'}
+            </div>
+          )}
+          <div
+            data-guide="launcher-toolbar"
+            className="flex flex-wrap items-center gap-2 pb-2"
+          >
             <Input
               allowClear
               prefix={<SearchOutlined className="text-app-text-6" />}
@@ -728,8 +820,8 @@ export const LauncherPage: React.FC = () => {
               className="w-56"
             />
             <span className="text-sm text-app-text-5">
-              共 {activeEntries.length} 个
-              {filtered.length !== activeEntries.length
+              共 {displayEntries.length} 个
+              {filtered.length !== displayEntries.length
                 ? ` · 当前 ${filtered.length} 个`
                 : ''}
             </span>
@@ -750,7 +842,7 @@ export const LauncherPage: React.FC = () => {
               <Empty
                 className="mt-16"
                 description={
-                  activeEntries.length === 0
+                  displayEntries.length === 0
                     ? '还没有启动项，点右上角「添加应用 / 添加文件夹」，或直接拖入 exe / .lnk / .url'
                     : '没有匹配的启动项'
                 }
@@ -761,7 +853,7 @@ export const LauncherPage: React.FC = () => {
                   <EntryCard
                     key={entry.id}
                     entry={entry}
-                    tags={activeTags}
+                    tags={displayTags}
                     selected={selectedEntryId === entry.id}
                     dragging={
                       dragUi?.payload.kind === 'entry' &&
@@ -775,10 +867,26 @@ export const LauncherPage: React.FC = () => {
                       if (suppressClickRef.current) return;
                       setSelectedEntryId(entry.id);
                     }}
-                    onLaunch={() => launch(entry)}
-                    onReveal={() => reveal(entry)}
-                    onEdit={() => setEditEntry(entry)}
-                    onRemove={() => confirmRemoveEntry(entry)}
+                    onLaunch={() =>
+                      entry.path.startsWith('sample://')
+                        ? message.info('这是示例启动项，仅用于演示')
+                        : launch(entry)
+                    }
+                    onReveal={() =>
+                      entry.path.startsWith('sample://')
+                        ? message.info('这是示例启动项，仅用于演示')
+                        : reveal(entry)
+                    }
+                    onEdit={() =>
+                      entry.path.startsWith('sample://')
+                        ? message.info('这是示例启动项，仅用于演示')
+                        : setEditEntry(entry)
+                    }
+                    onRemove={() =>
+                      entry.path.startsWith('sample://')
+                        ? message.info('这是示例启动项，仅用于演示')
+                        : confirmRemoveEntry(entry)
+                    }
                     onPointerDown={(e) =>
                       beginDrag({ kind: 'entry', id: entry.id }, e)
                     }
@@ -946,6 +1054,7 @@ const EntryCard: React.FC<EntryCardProps> = ({
     <Dropdown trigger={['contextMenu']} menu={menu}>
       <li
         data-launcher-entry-id={entry.id}
+        data-guide="launcher-entry-card"
         onClick={onClick}
         onDoubleClick={onLaunch}
         onPointerDown={onPointerDown}

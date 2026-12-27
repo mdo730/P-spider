@@ -8,6 +8,7 @@ import {
   primaryMonitor,
 } from '@tauri-apps/api/window';
 import { aria2 } from '../utils/aria2';
+import { useAppStateStore } from '../stores/app-state';
 import { useSettingsStore } from '../stores/settings';
 
 /**
@@ -45,6 +46,17 @@ export function useBootstrap() {
         fn: () => Promise<void>;
       }
       const flows: BootConfig[] = [
+        {
+          name: 'agent-mcp',
+          async fn() {
+            try {
+              const { refreshInstalledAgentRuntime } = await import('../services/agent-connect');
+              await refreshInstalledAgentRuntime();
+            } catch (error) {
+              log.warn('智能体 MCP 脚本更新失败', error);
+            }
+          },
+        },
         {
           name: 'window',
           async fn() {
@@ -100,6 +112,34 @@ export function useBootstrap() {
               await useClashStore.getState().apply();
             } catch (err) {
               log.warn('内置代理启动失败', err);
+            }
+          },
+        },
+        {
+          name: 'system-proxy',
+          async fn() {
+            // 提前读取系统代理，保证 App 渲染后第一批请求（X 登录校验等）就能带上正确的代理地址，
+            // 避免 systemProxyUrl 还是空串导致请求被当作走系统默认/直连而返回异常页面。
+            try {
+              const { getSystemProxy } = await import('../ipc/network');
+              const url = await getSystemProxy();
+              useAppStateStore.getState().setSystemProxyUrl(url || '');
+            } catch (err) {
+              log.warn('读取系统代理失败', err);
+            }
+          },
+        },
+        {
+          name: 'failed-downloads',
+          async fn() {
+            // 恢复上次未成功的失败下载任务，并开启后台自动重试（失败不影响启动）
+            try {
+              const { loadPersistedFailedTasks } = await import(
+                '../stores/download'
+              );
+              await loadPersistedFailedTasks();
+            } catch (err) {
+              log.warn('恢复失败下载任务失败', err);
             }
           },
         },

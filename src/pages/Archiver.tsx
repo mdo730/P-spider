@@ -4,8 +4,10 @@ import React from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { ArchiverGrid } from '../components/archiver/ArchiverGrid';
 import { ArchiverDownloadController } from '../components/archiver/ArchiverDownloadController';
+import { SampleBrowsePreview } from '../components/browse/SampleBrowsePreview';
 import { useAppStateStore } from '../stores/app-state';
 import { useArchiverBrowseStore } from '../stores/archiver-browse';
+import { useRealGuideStore } from '../stores/real-guide';
 
 /** Pawchive：数字创作者 ID 检索归档内容，支持单附件/批量下载 */
 export const Archiver: React.FC = () => {
@@ -18,6 +20,7 @@ export const Archiver: React.FC = () => {
       addSearchHistory: s.addSearchHistory,
       clearSearchHistory: s.clearSearchHistory,
     }));
+  const browseGuideActive = useRealGuideStore((s) => s.tour?.id === 'browse');
 
   const startSearch = async (kw: string) => {
     if (!kw) return;
@@ -37,7 +40,7 @@ export const Archiver: React.FC = () => {
       <div>
         <PageHeader />
         <div className="shrink-0">
-          <section aria-label="检索创作者">
+          <section aria-label="检索创作者" data-guide="browse-search">
             <Space.Compact block>
               <Input
                 type="search"
@@ -106,6 +109,7 @@ export const Archiver: React.FC = () => {
               <ArchiverDownloadController />
               <section
                 aria-label="创作者信息"
+                data-guide="browse-user-info"
                 className="bg-app-surface border-[1px] border-app-border-3 rounded-md mt-4"
               >
                 <a
@@ -134,8 +138,17 @@ export const Archiver: React.FC = () => {
         <section
           className="relative grow mt-4 pb-4 overflow-hidden h-full min-h-[50vh]"
           aria-label="帖子预览"
+          data-guide="browse-media-grid"
         >
           <ArchiverGrid />
+        </section>
+      )}
+      {browseGuideActive && !creator && (
+        <section
+          className="relative grow mt-4 pb-4 overflow-y-auto h-full min-h-[50vh]"
+          aria-label="示例预览"
+        >
+          <SampleBrowsePreview platform="pawchive" />
         </section>
       )}
     </div>

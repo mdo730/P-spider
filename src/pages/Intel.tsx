@@ -764,8 +764,11 @@ function isNearBottom(el: HTMLElement, threshold = 300): boolean {
 }
 
 /** 右下角圆形浮动按钮容器 */
-const FloatBar: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="fixed right-6 bottom-6 z-50">
+const FloatBar: React.FC<{ children: React.ReactNode; anchor?: string }> = ({
+  children,
+  anchor,
+}) => (
+  <div data-guide={anchor} className="fixed right-6 bottom-6 z-50">
     <div className="flex flex-col items-end gap-3">{children}</div>
   </div>
 );
@@ -1723,7 +1726,10 @@ export const IntelPage: React.FC = () => {
   if (selected) {
     return (
       <div className="flex flex-col h-screen">
-        <div className="flex items-center gap-2 pt-6 pb-3">
+        <div
+          data-guide="hpoi-detail-toolbar"
+          className="flex items-center gap-2 pt-6 pb-3"
+        >
           <Button icon={<ArrowLeftOutlined />} onClick={goBack}>
             返回
           </Button>
@@ -1756,7 +1762,7 @@ export const IntelPage: React.FC = () => {
           )}
         </div>
         {/* 右下角：收藏 + 下载 */}
-        <FloatBar>
+        <FloatBar anchor="hpoi-detail-float">
           <FavFloat kind="hobby" id={selected.itemId} />
           <DownloadFloat
             title={detail?.nameCN || `hpoi ${selected.itemId}`}
@@ -1778,7 +1784,10 @@ export const IntelPage: React.FC = () => {
           : [];
     return (
       <div className="flex flex-col h-screen">
-        <div className="flex items-center gap-2 pt-6 pb-3">
+        <div
+          data-guide="hpoi-album-detail-toolbar"
+          className="flex items-center gap-2 pt-6 pb-3"
+        >
           <Button icon={<ArrowLeftOutlined />} onClick={goBack}>
             返回
           </Button>
@@ -1931,7 +1940,7 @@ export const IntelPage: React.FC = () => {
           </div>
         </div>
         {/* 右下角：下载相册图片 */}
-        <FloatBar>
+        <FloatBar anchor="hpoi-album-float">
           <DownloadFloat
             title={d?.name || albumSel.name}
             getImages={() => pics}
@@ -2278,10 +2287,11 @@ export const IntelPage: React.FC = () => {
         <Empty description="暂无情报" />
       ) : (
         <>
-          <ul className="space-y-2">
+          <ul className="space-y-2" data-guide="hpoi-intel-list">
             {items.map((it) => (
               <li
                 key={it.itemId}
+                data-guide="hpoi-intel-item"
                 className="flex items-center gap-3 bg-app-surface rounded-md border-[1px] p-3 cursor-pointer hover:shadow-sm"
                 onClick={() => openItem(it)}
               >
@@ -2328,7 +2338,10 @@ export const IntelPage: React.FC = () => {
       }}
     >
       {/* 分类按钮（平铺一行，不用下拉） */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div
+        data-guide="hpoi-album-filters"
+        className="mb-3 flex flex-wrap items-center gap-2"
+      >
         {HPOI_ALBUM_CATEGORY_GROUPS.map((g, gi) => (
           <React.Fragment key={g.label}>
             {gi > 0 && <span className="h-4 w-px bg-app-surface-3" />}
@@ -2364,10 +2377,14 @@ export const IntelPage: React.FC = () => {
         <Empty description="暂无相册" />
       ) : (
         <>
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+          <ul
+            data-guide="hpoi-album-grid"
+            className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3"
+          >
             {albums.map((a) => (
               <li
                 key={a.itemId}
+                data-guide="hpoi-album-card"
                 className="bg-app-surface rounded-md border-[1px] overflow-hidden cursor-pointer hover:shadow-sm group"
                 onClick={() => openAlbum(a)}
               >
@@ -2408,7 +2425,7 @@ export const IntelPage: React.FC = () => {
   );
 
   const favTab = (
-    <div className="grow overflow-y-auto pb-8">
+    <div data-guide="hpoi-fav-pane" className="grow overflow-y-auto pb-8">
       {favLoading ? (
         <SpinCenter />
       ) : favIds.length === 0 ? (
@@ -2617,7 +2634,7 @@ export const IntelPage: React.FC = () => {
     <div className="flex flex-col h-screen">
       <div className="shrink-0 pb-3">
         <PageHeader />
-        <div>
+        <div data-guide="hpoi-search">
           <Input.Search
             allowClear
             enterButton="搜索"
@@ -2635,7 +2652,10 @@ export const IntelPage: React.FC = () => {
           />
         </div>
         {searchHits === null && (
-          <div className="shrink-0 flex flex-wrap items-center gap-2 mt-2">
+          <div
+            data-guide="hpoi-tabs"
+            className="shrink-0 flex flex-wrap items-center gap-2 mt-2"
+          >
             <Segmented
               value={tab}
               onChange={(v) => setTab(v as string)}
@@ -2646,7 +2666,10 @@ export const IntelPage: React.FC = () => {
               ]}
             />
             {tab === 'intel' && (
-              <>
+              <div
+                data-guide="hpoi-intel-filters"
+                className="flex flex-wrap items-center gap-2"
+              >
                 <Select
                   value={categoryId}
                   options={CATEGORY_OPTIONS}
@@ -2666,7 +2689,7 @@ export const IntelPage: React.FC = () => {
                 >
                   刷新
                 </Button>
-              </>
+              </div>
             )}
           </div>
         )}

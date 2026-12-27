@@ -22,4 +22,12 @@ export interface DownloadTask {
   subscriptionId?: string;
   /** 非 aria2 任务（MEGA 自研下载）：暂停/继续/状态同步走独立逻辑 */
   isMega?: boolean;
+  /** 自动重试：下次重试时间（毫秒时间戳；0/空 = 尚未安排） */
+  nextRetryAt?: number;
+  /** 自动重试已停止（手动重试 / 重下会恢复） */
+  autoRetryDisabled?: boolean;
+  /** 正在重试中（毫秒时间戳；提交给 aria2 前的短暂状态，重启后清空） */
+  retryingAt?: number;
+  /** 最近一次 aria2 错误码（仅诊断用） */
+  ariaErrorCode?: number;
 }

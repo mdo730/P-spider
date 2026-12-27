@@ -1,6 +1,7 @@
 import { CloseOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import React, { useEffect } from 'react';
 import ReactDOM from 'react-dom';
+import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
 import { toAssetUrl } from '../../utils/asset';
 
 interface Props {
@@ -26,6 +27,8 @@ export const VideoViewer: React.FC<Props> = ({
   onNext,
   onClose,
 }) => {
+  useAgentSnapshotContext('library', 'media', { kind: 'video', path });
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();

@@ -2644,7 +2644,7 @@ checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
 
 [[package]]
 name = "p-spider"
-version = "1.9.0"
+version = "1.9.3"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2661,12 +2661,14 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tauri",
  "tauri-build",
  "tiny_http",
  "tokio",
  "unicode-normalization",
  "winapi",
+ "windows 0.51.1",
  "windows-sys 0.52.0",
  "winreg 0.52.0",
  "zip",

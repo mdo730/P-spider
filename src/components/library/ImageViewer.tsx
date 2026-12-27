@@ -2,6 +2,7 @@ import { CloseOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { Dropdown, MenuProps, Spin } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
+import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
 import { toAssetUrl } from '../../utils/asset';
 
 export interface ViewerImage {
@@ -128,6 +129,11 @@ export const ImageViewer: React.FC<Props> = ({
   }, []);
 
   const img = images[index];
+  useAgentSnapshotContext('library', 'media', img ? {
+    kind: 'image',
+    path: img.path,
+    name: img.name,
+  } : {});
   if (!img) return null;
 
   const onPointerDown = (e: React.PointerEvent) => {

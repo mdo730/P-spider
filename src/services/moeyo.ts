@@ -1,7 +1,6 @@
 import { fs, path } from '@tauri-apps/api';
 import dayjs from 'dayjs';
 import MediaType from '../enums/MediaType';
-import { request } from '../ipc/network';
 import { PlatformMedia, PlatformPost } from '../platforms';
 import { useDownloadStore } from '../stores/download';
 import { useMoeyoTagsStore } from '../stores/moeyo-tags';
@@ -10,6 +9,7 @@ import { getMediaKind, isMediaFile, mapLimit } from '../utils/library';
 import { unicodeFilenamify } from '../utils/unicode';
 import { isSpectatorOn } from '../utils/spectator';
 import { HpoiMatch } from './hpoi';
+import { createSiteJsonGetter } from './site-json-fetch';
 // 大 seed（moeyo-site-seed 10MB / moeyo-hpoi 7MB）改为按需动态加载：
 // 只在真正用到 moeyo 站点缓存时才 import，避免启动即加载 17MB 拖内存。
 
@@ -152,21 +152,11 @@ export function moeyoRelDir(title: string, date?: string): string {
   return `${MOEYO_AUTHOR}/${`${prefix} ${name}`.trim()}`;
 }
 
-async function getJson(
-  url: string,
-  query: Record<string, string>,
-): Promise<any> {
-  const res = await request({
-    method: 'GET',
-    responseType: 'json',
-    url,
-    query,
-    headers: { 'User-Agent': UA },
-    maxRetry: 3,
-  });
-  if (res.status >= 400) throw new Error(`请求失败 status=${res.status}`);
-  return res.body;
-}
+const getJson = createSiteJsonGetter({
+  label: 'moeyo',
+  headers: { 'User-Agent': UA },
+  onWarn: (message, extra) => log().warn(message, extra),
+});
 
 /** 分类精简：只保留 6 个主分类 + サンプルレビュー/製品版レビュー；
  *  其余分类（展会年份、アキバ新発売、ドール…）通过 alias 归到**最近的保留祖先**。 */

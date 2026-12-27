@@ -1,27 +1,49 @@
-import { QuestionOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, QuestionOutlined } from '@ant-design/icons';
 import { Button, Collapse, Drawer } from 'antd';
 import { useMount } from 'ahooks';
 import React, { useState } from 'react';
 import { USER_GUIDE } from '../content/user-guide';
-import { GUIDE_TOURS } from '../content/guide-tours';
-import { GuidePlayer } from './guide/GuidePlayer';
-import { useGuidePlayerStore } from '../stores/guide-player';
+import { REAL_GUIDE_TOURS } from '../content/real-tours';
+import { RealGuidePlayer } from './guide/RealGuidePlayer';
+import { useRealGuideStore } from '../stores/real-guide';
 import { useSettingsStore } from '../stores/settings';
 
 /**
  * 使用指南：右上角圆形「?」按钮 → 右侧抽屉。
- * 首次启动自动播放「新手引导」（设置 guide.showOnStart 未关）；抽屉里可重新播放。
+ * - 首次启动自动播放真机「启动引导」（新用户默认 onboardingDone=false；老用户迁移时标记已完成不强制弹）
+ * - 抽屉顶部可重新观看启动引导；各章节可播放对应的真机操作引导
  */
 export const UserGuide: React.FC = () => {
   const [open, setOpen] = useState(false);
 
   useMount(() => {
-    if (useSettingsStore.getState().guide?.showOnStart !== false) {
-      // 首次启动：播放新手引导（第 1 章「快速上手」），并把 showOnStart 关掉不再自动弹
-      useGuidePlayerStore.getState().open('start');
-      useSettingsStore.getState().updateOne('guide', 'showOnStart', false);
-    }
+    let cancelled = false;
+    let timer: number | undefined;
+    const checkAndStart = () => {
+      if (cancelled) return;
+      // 等设置文件异步水合完成，避免老用户被误判为「未看过启动引导」
+      if (!useSettingsStore.persist.hasHydrated()) {
+        timer = window.setTimeout(checkAndStart, 120);
+        return;
+      }
+      const guide = useSettingsStore.getState().guide || {};
+      if (guide.onboardingDone !== true) {
+        useRealGuideStore.getState().start('onboarding');
+        useSettingsStore.getState().updateOne('guide', 'onboardingDone', true);
+      }
+    };
+    checkAndStart();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
   });
+
+  const startRealTour = (tourId: string) => {
+    setOpen(false);
+    useRealGuideStore.getState().close();
+    useRealGuideStore.getState().start(tourId);
+  };
 
   return (
     <>
@@ -42,55 +64,71 @@ export const UserGuide: React.FC = () => {
         open={open}
         onClose={() => setOpen(false)}
         footer={
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-app-text-5">
-              各章可单独播放，也可一次看完全部
-            </span>
-            <Button
-              type="primary"
-              onClick={() => {
-                setOpen(false);
-                useGuidePlayerStore.getState().playAll();
-              }}
-            >
-              连续播放全部引导
-            </Button>
+          <div className="text-xs text-app-text-5">
+            各章节可播放对应的真机操作引导
           </div>
         }
       >
+        <div className="mb-5 rounded-md border border-app-border-2 bg-app-surface-2 p-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-app-text-1">
+                启动引导
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-app-text-4">
+                基础设置引导：保存目录、网络代理、登录 X，以及按需开启扩展功能（fig-memo / moeyo / HPOI / 启动器）。
+              </p>
+            </div>
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              onClick={() => startRealTour('onboarding')}
+            >
+              重新观看
+            </Button>
+          </div>
+        </div>
+
         <Collapse
           defaultActiveKey={[USER_GUIDE[0].id]}
-          items={USER_GUIDE.map((s) => ({
-            key: s.id,
-            label: s.title,
-            children: (
-              <div>
-                {GUIDE_TOURS[s.id]?.length ? (
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    className="mb-2"
-                    onClick={() => {
-                      setOpen(false);
-                      useGuidePlayerStore.getState().open(s.id);
-                    }}
-                  >
-                    ▶ 播放本节引导
-                  </Button>
-                ) : null}
-                <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-app-text-3">
-                  {s.items.map((t, i) => (
-                    <li key={i}>{t}</li>
-                  ))}
-                </ul>
-              </div>
-            ),
-          }))}
+          items={USER_GUIDE.map((s) => {
+            const realTours = REAL_GUIDE_TOURS.filter(
+              (t) => t.sectionId === s.id,
+            );
+            return {
+              key: s.id,
+              label: s.title,
+              children: (
+                <div>
+                  {realTours.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-2">
+                      {realTours.map((tour) => (
+                        <Button
+                          key={tour.id}
+                          size="small"
+                          type="primary"
+                          icon={<PlayCircleOutlined />}
+                          onClick={() => startRealTour(tour.id)}
+                        >
+                          {tour.title}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-app-text-3">
+                    {s.items.map((t, i) => (
+                      <li key={i}>{t}</li>
+                    ))}
+                  </ul>
+                </div>
+              ),
+            };
+          })}
         />
       </Drawer>
 
-      <GuidePlayer />
+      <RealGuidePlayer />
     </>
   );
 };

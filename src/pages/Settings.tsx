@@ -40,9 +40,11 @@ import { useAppStateStore } from '../stores/app-state';
 import { useSettingsUiStore } from '../stores/settings-ui';
 import { useClashStore } from '../stores/clash';
 import { FileNameTemplateInput } from '../components/settings/FileNameTemplateInput';
+import { AgentConnectButtons } from '../components/settings/AgentConnectButtons';
 import { openUrlForeground, showInFolder } from '../utils/shell';
 import { path } from '@tauri-apps/api';
 import { useSubscriptionStore } from '../stores/subscription';
+import { testProxyConnection } from '../services/proxy-test';
 import { clearThumbCache, getThumbCacheStats } from '../utils/thumbnail';
 import { THEME_OPTIONS, normalizeThemePreference } from '../utils/theme';
 import { LibraryFolderStats, formatBytes } from '../utils/library';
@@ -96,6 +98,7 @@ import {
   StorageUsage,
   storageTotal,
 } from '../services/storage';
+import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import { SIDEBAR_HIDEABLE_IDS, applySidebarOrder } from '../constants/routes';
 
@@ -109,6 +112,7 @@ const SETTINGS_GROUPS = [
 /** 区块 name → 分组 */
 const SECTION_GROUP: Record<string, string> = {
   app: 'general',
+  'agent-snapshot': 'general',
   proxy: 'general',
   sidebar: 'general',
   timeline: 'general',
@@ -136,6 +140,30 @@ export const Settings: React.FC = () => {
   const { message, modal } = App.useApp();
   const settingsTab = useSettingsUiStore((s) => s.tab);
   const setSettingsTab = useSettingsUiStore((s) => s.setTab);
+  const agentDirectory = useSettingsStore((s) => s.agentSnapshot?.directory);
+  const agentLiveAccess = useSettingsStore((s) => s.agentSnapshot?.allowLiveAccess === true);
+  const agentDownloadActions = useSettingsStore((s) => s.agentSnapshot?.allowDownloadActions === true);
+  const agentHpoiMatchActions = useSettingsStore((s) => s.agentSnapshot?.allowHpoiMatchActions === true);
+  const agentLibraryPermission = useSettingsStore((s) => s.agentSnapshot?.libraryPermission ?? 'read');
+  const setAgentDirectory = (directory: string) => {
+    const settings = useSettingsStore.getState();
+    settings.update({ ...settings, agentSnapshot: { directory } });
+  };
+  const setAgentLiveAccess = (enabled: boolean) => {
+    const settings = useSettingsStore.getState();
+    settings.update({
+      ...settings,
+      agentSnapshot: {
+        ...settings.agentSnapshot,
+        allowLiveAccess: enabled,
+        allowDownloadActions: enabled && settings.agentSnapshot?.allowDownloadActions === true,
+        allowHpoiMatchActions: enabled && settings.agentSnapshot?.allowHpoiMatchActions === true,
+        libraryPermission: enabled ? settings.agentSnapshot?.libraryPermission : 'read',
+      },
+    });
+  };
+  const [proxyCheck, setProxyCheck] = useState<{ outcome: string; status?: number; checkedAt: string }>();
+  useAgentSnapshotContext('settings', 'settings', { tab: settingsTab, proxyCheck });
   const { exportSubscriptions, importSubscriptions } = useSubscriptionStore();
   const [backupBusy, setBackupBusy] = useState(false);
   const [rebuildingTags, setRebuildingTags] = useState(false);
@@ -233,6 +261,7 @@ export const Settings: React.FC = () => {
   const proxyCfg = useSettingsStore((s) => s.proxy);
   const appCfg = useSettingsStore((s) => s.app);
   const [proxyUrlDraft, setProxyUrlDraft] = useState(proxyCfg.url);
+  const [proxyTesting, setProxyTesting] = useState(false);
   useEffect(() => {
     setProxyUrlDraft(proxyCfg.url);
   }, [proxyCfg.url]);
@@ -294,6 +323,25 @@ export const Settings: React.FC = () => {
     }
     await updateOne('builtinProxy', 'enable', false);
     message.info('已关闭内置代理，改为使用手动代理设置');
+  };
+  /** 用当前生效的代理配置（系统 / 手动 / 内置）实际请求一次 X，验证代理是否可用 */
+  const onTestProxy = async () => {
+    setProxyTesting(true);
+    try {
+      const res = await testProxyConnection();
+      setProxyCheck(res);
+      if (res.status === 200) {
+        message.success('代理连接正常：已能通过当前代理访问 X');
+      } else {
+        message.warning(`代理已连接，但 X 返回状态码 ${res.status}`);
+      }
+    } catch (err: unknown) {
+      setProxyCheck({ outcome: 'request-failed', checkedAt: new Date().toISOString() });
+      log.error('测试代理连接失败', err);
+      message.error(`代理连接失败：${getErrorMessage(err) || '未知错误'}`);
+    } finally {
+      setProxyTesting(false);
+    }
   };
   const onToggleBuiltin = async (checked: boolean) => {
     setClashBusy(true);
@@ -856,6 +904,7 @@ export const Settings: React.FC = () => {
               <li key={g.key}>
                 <button
                   type="button"
+                  data-guide={`settings-tab-${g.key}`}
                   onClick={() => setSettingsTab(g.key)}
                   className={clsx(
                     'w-full rounded-md px-3 py-2 text-left text-sm transition-colors',
@@ -890,13 +939,14 @@ export const Settings: React.FC = () => {
               >
                 <SavePathSelector required />
               </Item>
-              <Item
-                validator={(value) => {
-                  return Joi.string()
-                    .pattern(
-                      // eslint-disable-next-line
-                      /^([^\\\/:\*\"<>\|]\\?)+$/,
-                    )
+              <div data-guide="settings-name-template">
+                <Item
+                  validator={(value) => {
+                    return Joi.string()
+                      .pattern(
+                        // eslint-disable-next-line
+                        /^([^\\\/:\*\"<>\|]\\?)+$/,
+                      )
                     .message(
                       '文件夹名有误，请检查文件夹名是否正确，文件夹名不能包含以下字符：? * / \\ < > : " |',
                     )
@@ -933,6 +983,7 @@ export const Settings: React.FC = () => {
               >
                 <FileNameTemplateInput />
               </Item>
+              </div>
               <Item
                 settingKey="pawchiveFileNameTemplate"
                 label="归档站文件名模板"
@@ -970,9 +1021,20 @@ export const Settings: React.FC = () => {
               >
                 <Switch />
               </Item>
+              <Item
+                settingKey="autoRetryFailed"
+                label="失败任务自动重试"
+                valuePropName="checked"
+                description="下载失败的任务保留在错误列表，并在后台按指数退避自动重试（pawchive 限流时冷却更久）；关闭后不自动重试，仍可手动重新下载"
+              >
+                <Switch />
+              </Item>
             </Section>
             <Section title="侧栏" name="sidebar" titleIcon={<MenuOutlined />}>
-              <div className="flex flex-wrap items-center gap-4">
+              <div
+                data-guide="settings-sidebar"
+                className="flex flex-wrap items-center gap-4"
+              >
                 <label className="flex items-center gap-2 text-sm">
                   <span>仅显示图标（侧栏更窄）</span>
                   <Switch
@@ -991,7 +1053,10 @@ export const Settings: React.FC = () => {
               name="launcher"
               titleIcon={<AppstoreOutlined />}
             >
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-guide="settings-launcher-enable"
+              >
                 <span className="text-sm">启用启动器</span>
                 <Switch
                   checked={launcher.featureEnabled}
@@ -1013,7 +1078,10 @@ export const Settings: React.FC = () => {
               name="dataBackup"
               titleIcon={<FolderOutlined />}
             >
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                data-guide="settings-backup"
+                className="flex flex-wrap items-center gap-2"
+              >
                 <Button type="primary" onClick={onExport}>
                   导出订阅
                 </Button>
@@ -1038,7 +1106,10 @@ export const Settings: React.FC = () => {
               name="fullSync"
               titleIcon={<FolderOutlined />}
             >
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-guide="settings-full-sync"
+              >
                 <Button loading={backupBusy} onClick={onExportAllData}>
                   导出全部数据
                 </Button>
@@ -1071,7 +1142,7 @@ export const Settings: React.FC = () => {
                 pixiv；其余页面（时间流 / 订阅 / 下载管理 / 设置 /
                 关于）常显，不可隐藏。
               </p>
-              <ul className="space-y-1">
+              <ul data-guide="settings-sidebar-modal" className="space-y-1">
                 {orderedRoutes.map((r, i) => {
                   const hideable = SIDEBAR_HIDEABLE_IDS.includes(r.id);
                   const isHidden = sidebarHidden.includes(r.id);
@@ -1112,6 +1183,7 @@ export const Settings: React.FC = () => {
               name="library"
               titleIcon={<FolderOutlined />}
             >
+              <div data-guide="settings-library">
               <div className="flex items-center flex-wrap gap-3">
                 <Button
                   danger
@@ -1206,13 +1278,17 @@ export const Settings: React.FC = () => {
                   也可用上面的按钮批量预生成。
                 </p>
               </div>
+              </div>
             </Section>
             <Section
               title="图片切割"
               name="split"
               titleIcon={<ScissorOutlined />}
             >
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+              <div
+                className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm"
+                data-guide="settings-split"
+              >
                 <label className="flex items-center gap-2">
                   <span className="text-app-text-4">切割方向</span>
                   <Segmented
@@ -1256,7 +1332,10 @@ export const Settings: React.FC = () => {
               name="timeline"
               titleIcon={<ClockCircleOutlined />}
             >
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+              <div
+                className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm"
+                data-guide="settings-timeline"
+              >
                 <label
                   className="flex items-center gap-2"
                   title="时间流每条正文超过此字数即折叠"
@@ -1305,71 +1384,108 @@ export const Settings: React.FC = () => {
               name="imageSearch"
               titleIcon={<SearchOutlined />}
             >
-              <p className="text-sm text-app-text-4 mb-3">
-                搜索引擎：<strong>Google Lens</strong>
-                （右键图片 →「以图搜图」；本地图会先上传取公开地址再打开结果）
-              </p>
-              <div className="flex items-center flex-wrap gap-3">
-                <span className="font-medium">资源管理器右键</span>
-                <Switch
-                  checked={imageSearchCfg.explorerMenu === true}
-                  onChange={onToggleExplorer}
-                />
-                <Button
-                  size="small"
-                  danger
-                  disabled={imageSearchCfg.explorerMenu === false}
-                  onClick={() => onToggleExplorer(false)}
-                >
-                  去除右键菜单
-                </Button>
-                <span className="text-sm text-app-text-5">
-                  在资源管理器里右键图片文件，添加「用 P-Spider
-                  以图搜图」（Win11
-                  在「显示更多选项」里）；点「去除」后今后启动**不再自动注册**，需手动再开
-                </span>
+              <div data-guide="settings-image-search">
+                <p className="text-sm text-app-text-4 mb-3">
+                  搜索引擎：<strong>Google Lens</strong>
+                  （右键图片 →「以图搜图」；本地图会先上传取公开地址再打开结果）
+                </p>
+                <div className="flex items-center flex-wrap gap-3">
+                  <span className="font-medium">资源管理器右键</span>
+                  <Switch
+                    checked={imageSearchCfg.explorerMenu === true}
+                    onChange={onToggleExplorer}
+                  />
+                  <Button
+                    size="small"
+                    danger
+                    disabled={imageSearchCfg.explorerMenu === false}
+                    onClick={() => onToggleExplorer(false)}
+                  >
+                    去除右键菜单
+                  </Button>
+                  <span className="text-sm text-app-text-5">
+                    在资源管理器里右键图片文件，添加「用 P-Spider
+                    以图搜图」（Win11
+                    在「显示更多选项」里）；点「去除」后今后启动**不再自动注册**，需手动再开
+                  </span>
+                </div>
               </div>
             </Section>
             <Section title="代理" name="proxy" titleIcon={<GlobalOutlined />}>
-              <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
-                <label className="flex items-center gap-2">
-                  <span>启用代理</span>
-                  <Switch
-                    size="small"
-                    checked={proxyCfg.enable}
-                    onChange={async (v) => {
-                      await takeOverFromBuiltin();
-                      await updateOne('proxy', 'enable', v);
-                    }}
-                  />
-                </label>
-                <label
-                  className="flex items-center gap-2"
-                  title="自动使用系统代理；若代理未生效，可能是代理软件没设置系统代理，此时请手动填代理地址"
+              <div data-guide="settings-proxy">
+                <div className="mb-2 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+                  <label className="flex items-center gap-2">
+                    <span>启用代理</span>
+                    <Switch
+                      size="small"
+                      checked={proxyCfg.enable}
+                      onChange={async (v) => {
+                        await takeOverFromBuiltin();
+                        await updateOne('proxy', 'enable', v);
+                      }}
+                    />
+                  </label>
+                  <label
+                    className="flex items-center gap-2"
+                    title="自动使用系统代理；若代理未生效，可能是代理软件没设置系统代理，此时请手动填代理地址"
+                  >
+                    <span>使用系统代理</span>
+                    <Switch
+                      size="small"
+                      checked={proxyCfg.useSystem}
+                      onChange={async (v) => {
+                        await takeOverFromBuiltin();
+                        await updateOne('proxy', 'useSystem', v);
+                      }}
+                    />
+                  </label>
+                </div>
+                <div
+                  className="mb-3 text-xs leading-relaxed"
+                  data-guide="settings-proxy-status"
                 >
-                  <span>使用系统代理</span>
-                  <Switch
-                    size="small"
-                    checked={proxyCfg.useSystem}
-                    onChange={async (v) => {
-                      await takeOverFromBuiltin();
-                      await updateOne('proxy', 'useSystem', v);
-                    }}
-                  />
-                </label>
-                {proxyCfg.enable && proxyCfg.useSystem && !systemProxyUrl && (
-                  <span className="text-xs text-orange-500">
-                    未检测到系统代理（请先在代理软件里开启「系统代理」）
-                  </span>
-                )}
+                  {!proxyCfg.enable ? (
+                    <span className="text-app-text-5">
+                      当前未启用代理（Pawchive / hpoi
+                      等可直连站点不受影响；访问 X / pixiv
+                      等通常需要先配置代理）
+                    </span>
+                  ) : proxyCfg.useSystem ? (
+                    systemProxyUrl ? (
+                      <span className="text-green-600">
+                        已检测到系统代理：{systemProxyUrl}
+                        （将自动使用，无需手动填写地址）
+                      </span>
+                    ) : (
+                      <span className="text-orange-500">
+                        未检测到系统代理：请在代理软件里开启「系统代理」，或关闭「使用系统代理」后手动填写对应端口 / 改用下方内置代理
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-app-text-5">
+                      手动代理：端口需与代理软件的 HTTP /
+                      混合端口一致（Clash 默认 7890，v2rayN 默认
+                      10809；内置代理默认 7899）
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-guide="settings-proxy-address"
+              >
                 <span className="shrink-0 text-sm text-app-text-4">
                   代理地址
                 </span>
                 <Input
                   style={{ maxWidth: 380 }}
                   value={proxyUrlDraft}
+                  disabled={proxyCfg.enable && proxyCfg.useSystem}
+                  title={
+                    proxyCfg.enable && proxyCfg.useSystem
+                      ? '当前使用系统代理，地址自动读取；需要手动填写请先关闭「使用系统代理」'
+                      : undefined
+                  }
                   placeholder="http://127.0.0.1:7890"
                   onChange={(e) => setProxyUrlDraft(e.target.value)}
                   onBlur={async () => {
@@ -1385,9 +1501,20 @@ export const Settings: React.FC = () => {
                     await updateOne('proxy', 'url', val);
                   }}
                 />
+                <Button
+                  size="small"
+                  loading={proxyTesting}
+                  onClick={onTestProxy}
+                  data-guide="settings-proxy-test"
+                >
+                  测试代理连接
+                </Button>
               </div>
               <div className="mt-4 border-t border-app-border-2 pt-3">
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+                <div
+                  className="mb-2 flex flex-wrap items-center gap-2 text-sm"
+                  data-guide="settings-builtin-proxy"
+                >
                   <span className="font-medium text-app-text-2">
                     内置代理（Clash 订阅）
                   </span>
@@ -1561,7 +1688,10 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section title="应用" name="app">
-              <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+              <div
+                className="mb-3 flex flex-wrap items-center gap-2 text-sm"
+                data-guide="settings-theme"
+              >
                 <span className="text-app-text-4">界面主题</span>
                 <Radio.Group
                   size="small"
@@ -1573,7 +1703,10 @@ export const Settings: React.FC = () => {
                   浅色 / 深色立即生效；跟随主题会随系统深色模式自动切换
                 </span>
               </div>
-              <div className="mb-3 flex items-center gap-2 text-sm">
+              <div
+                data-guide="settings-spectator"
+                className="mb-3 flex items-center gap-2 text-sm"
+              >
                 <span>超级旁观者模式</span>
                 <Switch
                   size="small"
@@ -1584,7 +1717,10 @@ export const Settings: React.FC = () => {
                   开启后不自动下载（订阅/追新只更新列表与时间流），主色变粉提醒
                 </span>
               </div>
-              <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+              <div
+                data-guide="settings-app-extra"
+                className="mb-3 flex flex-wrap items-center gap-2 text-sm"
+              >
                 <span className="text-app-text-4">关闭窗口时</span>
                 <Radio.Group
                   size="small"
@@ -1648,8 +1784,109 @@ export const Settings: React.FC = () => {
                 </Button>
               </div>
             </Section>
+            <Section title="智能体" name="agent-snapshot">
+              <div className="space-y-2">
+                <AgentConnectButtons />
+                <p className="text-sm text-app-text-4">
+                  设置收件目录后，页面快照、HPOI 校正任务和图片想法都会交给连接到该目录的本机智能体。未设置时，纸飞机仍可复制页面快照。
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="small"
+                    onClick={async () => {
+                      try {
+                        const directory = await dialog.open({
+                          directory: true,
+                          multiple: false,
+                          title: '选择智能体收件目录',
+                        });
+                        if (typeof directory === 'string' && directory !== agentDirectory) {
+                          setAgentDirectory(directory);
+                        }
+                      } catch {
+                        message.error('无法选择收件目录');
+                      }
+                    }}
+                  >
+                    选择收件目录
+                  </Button>
+                  {agentDirectory && (
+                    <>
+                      <span className="break-all text-sm text-app-text-4">{agentDirectory}</span>
+                      <Button
+                        size="small"
+                        onClick={() => setAgentDirectory('')}
+                      >
+                        清除收件目录
+                      </Button>
+                    </>
+                  )}
+                </div>
+                {agentDirectory && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-start gap-3">
+                      <Switch
+                        aria-label="实时访问"
+                        checked={agentLiveAccess}
+                        onChange={setAgentLiveAccess}
+                      />
+                      <div>
+                        <div>实时访问</div>
+                        <p className="text-xs text-app-text-4">允许智能体查看当前页面、订阅和下载，切换页面、搜索 HPOI 和测试代理。请使用自己信任的本机收件目录。</p>
+                      </div>
+                    </div>
+                    {agentLiveAccess && (
+                      <div className="space-y-1">
+                        <div>本地库权限</div>
+                        <Radio.Group
+                          aria-label="本地库权限"
+                          size="small"
+                          value={agentLibraryPermission}
+                          onChange={(event) => updateOne('agentSnapshot', 'libraryPermission', event.target.value)}
+                          options={[
+                            { label: '只读', value: 'read' },
+                            { label: '逐次确认', value: 'confirm' },
+                            { label: '完全权限', value: 'full' },
+                          ]}
+                        />
+                        <p className="text-xs text-app-text-4">只读可查询作者目录和疑似重复项。逐次确认会预览复制、移动或删除的目录。完全权限允许智能体在已配置的库根中直接操作，删除的目录进入 Windows 回收站。</p>
+                      </div>
+                    )}
+                    {agentLiveAccess && (
+                      <div className="space-y-1">
+                        <div>HPOI 更正权限</div>
+                        <Radio.Group
+                          aria-label="HPOI 更正权限"
+                          size="small"
+                          value={agentHpoiMatchActions ? 'direct' : 'confirm'}
+                          onChange={(event) => updateOne('agentSnapshot', 'allowHpoiMatchActions', event.target.value === 'direct')}
+                          options={[
+                            { label: '逐次确认', value: 'confirm' },
+                            { label: '完全权限', value: 'direct' },
+                          ]}
+                        />
+                        <p className="text-xs text-app-text-4">逐次确认会预览待替换的词条。完全权限授权智能体直接替换当前 fig-memo 文章的 HPOI 关联。</p>
+                      </div>
+                    )}
+                    {agentLiveAccess && (
+                      <div className="flex items-start gap-3">
+                        <Switch
+                          aria-label="允许直接刷新订阅和重试下载"
+                          checked={agentDownloadActions}
+                          onChange={(enabled) => updateOne('agentSnapshot', 'allowDownloadActions', enabled)}
+                        />
+                        <div>
+                          <div>允许直接刷新订阅和重试下载</div>
+                          <p className="text-xs text-app-text-4">开启后这两项可直接执行。关闭时由 P-Spider 弹窗确认。</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Section>
             <Section title="pixiv" name="pixiv">
-              <div className="space-y-3">
+              <div className="space-y-3" data-guide="settings-pixiv-login">
                 <div>
                   <div className="mb-1 text-sm font-bold">
                     浏览器登录（推荐）
@@ -1718,7 +1955,10 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section title="fig-memo" name="parukamun">
-              <div className="flex items-center gap-2 mb-3">
+              <div
+                className="flex items-center gap-2 mb-3"
+                data-guide="settings-figmemo-enable"
+              >
                 <span className="font-medium">启用 fig-memo 功能</span>
                 <Switch
                   checked={figmemo.featureEnabled}
@@ -1836,45 +2076,47 @@ export const Settings: React.FC = () => {
             </Section>
             <Section title="视觉识别（WD14）" name="vision">
               <div className="space-y-3">
-                <div className="flex items-center gap-2 flex-wrap text-sm">
-                  <span>引擎</span>
-                  <Select
-                    style={{ width: 240 }}
-                    value={visionCfg.engine || 'builtin'}
-                    onChange={(v: string) => updateOne('vision', 'engine', v)}
-                    options={[
-                      { label: '内置（CPU，开箱即用）', value: 'builtin' },
-                      { label: '外挂 Python（GPU，进阶）', value: 'external' },
-                    ]}
-                  />
-                </div>
-                <div className="flex items-center gap-2 flex-wrap text-sm">
-                  <span>模型</span>
-                  <Select
-                    style={{ width: 300 }}
-                    value={visionCfg.model || 'wd-swinv2-tagger-v3'}
-                    onChange={(v: string) => {
-                      updateOne('vision', 'model', v);
-                      refreshModelReady(v);
-                    }}
-                    options={WD14_MODELS.map((m) => ({
-                      label: `${m.label} · ${m.size}`,
-                      value: m.id,
-                    }))}
-                  />
-                  <Button
-                    type="primary"
-                    loading={modelDownloading}
-                    onClick={onDownloadModel}
-                  >
-                    下载模型
-                  </Button>
-                  {modelReadyState === true && (
-                    <span className="text-xs text-green-600">已就绪</span>
-                  )}
-                  {modelReadyState === false && (
-                    <span className="text-xs text-amber-500">未下载</span>
-                  )}
+                <div className="space-y-3" data-guide="settings-wd14">
+                  <div className="flex items-center gap-2 flex-wrap text-sm">
+                    <span>引擎</span>
+                    <Select
+                      style={{ width: 240 }}
+                      value={visionCfg.engine || 'builtin'}
+                      onChange={(v: string) => updateOne('vision', 'engine', v)}
+                      options={[
+                        { label: '内置（CPU，开箱即用）', value: 'builtin' },
+                        { label: '外挂 Python（GPU，进阶）', value: 'external' },
+                      ]}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-sm">
+                    <span>模型</span>
+                    <Select
+                      style={{ width: 300 }}
+                      value={visionCfg.model || 'wd-swinv2-tagger-v3'}
+                      onChange={(v: string) => {
+                        updateOne('vision', 'model', v);
+                        refreshModelReady(v);
+                      }}
+                      options={WD14_MODELS.map((m) => ({
+                        label: `${m.label} · ${m.size}`,
+                        value: m.id,
+                      }))}
+                    />
+                    <Button
+                      type="primary"
+                      loading={modelDownloading}
+                      onClick={onDownloadModel}
+                    >
+                      下载模型
+                    </Button>
+                    {modelReadyState === true && (
+                      <span className="text-xs text-green-600">已就绪</span>
+                    )}
+                    {modelReadyState === false && (
+                      <span className="text-xs text-amber-500">未下载</span>
+                    )}
+                  </div>
                 </div>
                 {modelDownloading && modelDl && (
                   <div className="text-xs text-app-text-4">
@@ -2039,7 +2281,10 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section title="moeyo（手办资讯）" name="moeyo">
-              <div className="flex items-center gap-2 mb-3">
+              <div
+                className="flex items-center gap-2 mb-3"
+                data-guide="settings-moeyo-enable"
+              >
                 <span className="font-medium">启用 moeyo 功能</span>
                 <Switch
                   checked={moeyo.featureEnabled}
@@ -2116,7 +2361,7 @@ export const Settings: React.FC = () => {
                   </ul>
                 )}
               </div>
-              <div className="mt-3">
+              <div className="mt-3" data-guide="settings-moeyo-timeline">
                 <div className="text-sm text-app-text-4 mb-1">
                   进「时间流」的分类（不勾选的分类不会作为新记事出现在时间流；全部不勾
                   = 都不进）
@@ -2147,7 +2392,10 @@ export const Settings: React.FC = () => {
               </p>
             </Section>
             <Section title="hpoi（手办情报）" name="hpoi">
-              <div className="flex items-center gap-2 mb-3">
+              <div
+                className="flex items-center gap-2 mb-3"
+                data-guide="settings-hpoi-enable"
+              >
                 <span className="font-medium">启用 hpoi 情报</span>
                 <Switch
                   checked={intel.featureEnabled}
@@ -2157,33 +2405,38 @@ export const Settings: React.FC = () => {
                   开启后左侧显示「hpoi」选项卡，时间流纳入 hpoi 情报
                 </span>
               </div>
-              <div>
-                <div className="text-sm text-app-text-4 mb-1">
-                  进「时间流」的分类（可多选；**都不勾 = 时间流不显示 hpoi**）
+              <div data-guide="settings-hpoi-timeline">
+                <div data-guide="settings-hpoi-categories">
+                  <div className="text-sm text-app-text-4 mb-1">
+                    进「时间流」的分类（可多选；**都不勾 = 时间流不显示 hpoi**）
+                  </div>
+                  <Checkbox.Group
+                    value={intel.categoryIds}
+                    onChange={(vals) => intel.setCategoryIds(vals as number[])}
+                    options={[
+                      { label: '手办', value: 100 },
+                      { label: '动漫模型', value: 200 },
+                      { label: 'Doll娃娃', value: 300 },
+                      { label: '毛绒布偶', value: 400 },
+                      { label: '真实模型', value: 500 },
+                    ]}
+                  />
                 </div>
-                <Checkbox.Group
-                  value={intel.categoryIds}
-                  onChange={(vals) => intel.setCategoryIds(vals as number[])}
-                  options={[
-                    { label: '手办', value: 100 },
-                    { label: '动漫模型', value: 200 },
-                    { label: 'Doll娃娃', value: 300 },
-                    { label: '毛绒布偶', value: 400 },
-                    { label: '真实模型', value: 500 },
-                  ]}
-                />
+                <div className="flex items-center gap-2 mt-3">
+                  <span className="font-medium">只看收藏相关</span>
+                  <Switch
+                    checked={intel.favoritesOnly}
+                    onChange={(v) => intel.setFavoritesOnly(v)}
+                  />
+                  <span className="text-sm text-app-text-5">
+                    时间流只显示「已收藏」词条、或其关联的厂商/作品/角色等有新情报的条目
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-2 mt-3">
-                <span className="font-medium">只看收藏相关</span>
-                <Switch
-                  checked={intel.favoritesOnly}
-                  onChange={(v) => intel.setFavoritesOnly(v)}
-                />
-                <span className="text-sm text-app-text-5">
-                  时间流只显示「已收藏」词条、或其关联的厂商/作品/角色等有新情报的条目
-                </span>
-              </div>
-              <div className="mt-4 pt-3 border-t-[1px] border-app-border-1">
+              <div
+                className="mt-4 pt-3 border-t-[1px] border-app-border-1"
+                data-guide="settings-hpoi-login"
+              >
                 <div className="font-medium mb-2">
                   hpoi 登录（访问 R18 / 收藏等）
                 </div>
@@ -2236,7 +2489,10 @@ export const Settings: React.FC = () => {
                   </div>
                 )}
               </div>
-              <div className="mt-4 pt-3 border-t-[1px] border-app-border-1">
+              <div
+                data-guide="settings-hpoi-index"
+                className="mt-4 pt-3 border-t-[1px] border-app-border-1"
+              >
                 <div className="flex items-center gap-2 mb-2">
                   <span className="font-medium">离线索引（搜索加速）</span>
                   {hpoiIndexMeta ? (

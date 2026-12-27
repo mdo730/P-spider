@@ -6,6 +6,7 @@ import {
   HpoiCandidate,
   HpoiMatch,
   candidateToMatch,
+  canAutoMatchHpoi,
   fetchHpoiItemById,
   findHpoiCandidates,
   hpoiCoverUrl,
@@ -43,9 +44,10 @@ export const HpoiMatchPanel: React.FC<{
   contentHtml?: string;
   /** 自定义「商品名/厂商」解析（默认 fig-memo 标题+正文；moeyo 传自己的） */
   parse?: (title: string, html?: string) => FigmemoProductInfo;
-  onConfirm: (match: HpoiMatch) => void;
+  onConfirm: (match: HpoiMatch, expectedItemId?: number | null) => void | Promise<void | boolean>;
   onClear: () => void;
-}> = ({ item, contentHtml, parse, onConfirm, onClear }) => {
+  agentReview?: React.ReactNode;
+}> = ({ item, contentHtml, parse, onConfirm, onClear, agentReview }) => {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
   const [cands, setCands] = useState<HpoiCandidate[]>([]);
@@ -63,19 +65,19 @@ export const HpoiMatchPanel: React.FC<{
   const lastPostRef = useRef('');
 
   const confirmId = useCallback(
-    async (itemId: number, fallback?: HpoiCandidate) => {
+    async (itemId: number, fallback?: HpoiCandidate, expectedItemId?: number | null) => {
       setSaving(true);
       try {
-        const match = await fetchHpoiItemById(itemId);
-        onConfirm(match);
-        message.success(`已关联 hpoi：${match.nameCN}`);
-      } catch (e: unknown) {
-        if (fallback) {
-          onConfirm(candidateToMatch(fallback));
-          message.success(`已关联 hpoi：${fallback.nameCN}`);
-        } else {
-          message.error(getErrorMessage(e) || '解析 hpoi 词条失败');
+        let match: HpoiMatch;
+        try {
+          match = await fetchHpoiItemById(itemId);
+        } catch (error) {
+          if (!fallback) throw error;
+          match = candidateToMatch(fallback);
         }
+        if ((await onConfirm(match, expectedItemId)) !== false) message.success(`已关联 hpoi：${match.nameCN}`);
+      } catch (e: unknown) {
+        message.error(getErrorMessage(e) || '解析 hpoi 词条失败');
       } finally {
         setSaving(false);
       }
@@ -119,8 +121,9 @@ export const HpoiMatchPanel: React.FC<{
     if (excludeRef.current.length > 0) return;
     if (cands.length === 0) return;
     autoRef.current = true;
-    confirmId(cands[0].itemId, cands[0]);
-  }, [cands, item.hpoi, loading, confirmId]);
+    if (!canAutoMatchHpoi((parse || parseFigmemoFields)(item.title, htmlRef.current), cands[0], cands[1])) return;
+    confirmId(cands[0].itemId, cands[0], null);
+  }, [cands, item.hpoi, item.title, loading, confirmId, parse]);
 
   // 「重新查询」：当前这批都不对 → 排除掉再查下一批，并停止自动
   const requery = () => {
@@ -143,7 +146,10 @@ export const HpoiMatchPanel: React.FC<{
   };
 
   return (
-    <div className="fixed right-6 top-24 z-40 w-72">
+    <div
+      data-guide="hpoi-match-panel"
+      className="fixed right-6 top-24 z-40 w-72"
+    >
       <div className="rounded-2xl bg-app-white/95 backdrop-blur shadow-2xl ring-1 ring-app-text-1/5 p-3">
         <div className="text-sm font-medium mb-2 flex items-center gap-2">
           <span>Hpoi 匹配</span>
@@ -294,6 +300,7 @@ export const HpoiMatchPanel: React.FC<{
                 </div>
               </>
             )}
+            {agentReview}
           </>
         )}
       </div>

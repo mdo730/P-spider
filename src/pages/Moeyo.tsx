@@ -694,7 +694,10 @@ export const MoeyoPage: React.FC = () => {
     return (
       <div className="flex flex-col h-screen">
         <PageHeader />
-        <div className="flex items-center gap-2 pb-3">
+        <div
+          data-guide="moeyo-detail-toolbar"
+          className="flex items-center gap-2 pb-3"
+        >
           <Button icon={<ArrowLeftOutlined />} onClick={goBack}>
             返回
           </Button>
@@ -1011,7 +1014,10 @@ export const MoeyoPage: React.FC = () => {
       <PageHeader />
       <div className="flex-1 min-h-0 flex pb-4">
         <section className="flex-1 min-w-0 flex flex-col" aria-label="文章列表">
-          <div className="flex items-center flex-wrap gap-2 pb-3">
+          <div
+            data-guide="moeyo-toolbar"
+            className="flex items-center flex-wrap gap-2 pb-3"
+          >
             <Select
               placeholder="分类：全部"
               allowClear
@@ -1118,6 +1124,7 @@ export const MoeyoPage: React.FC = () => {
                       menu={menu}
                     >
                       <li
+                        data-guide="moeyo-article-card"
                         className="lib-card-cv bg-app-surface rounded-md border-[1px] border-app-border-1 overflow-hidden group cursor-pointer"
                         onClick={() => openPost(item, filtered)}
                       >

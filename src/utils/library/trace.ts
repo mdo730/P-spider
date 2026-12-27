@@ -1,4 +1,4 @@
-import { fs, path } from '@tauri-apps/api';
+import { fs, invoke, path } from '@tauri-apps/api';
 import dayjs from 'dayjs';
 import {
   DownloadHistoryRecord,
@@ -52,7 +52,7 @@ async function loadTraceMap(): Promise<Map<string, TracedRecord> | null> {
     if (!(await fs.exists(file))) return new Map();
     const text = await fs.readTextFile(file);
     const obj = JSON.parse(text) as Record<string, TracedRecord>;
-    return new Map(Object.entries(obj));
+    return await traceWithMergedPaths(new Map(Object.entries(obj)));
   } catch (err) {
     log().warn('readTraceMap failed', err);
     return null;
@@ -73,6 +73,25 @@ export async function readTraceMap(): Promise<Map<string, TracedRecord>> {
     return new Map(loaded);
   }
   return new Map();
+}
+
+async function traceWithMergedPaths(map: Map<string, TracedRecord>) {
+  const out = new Map(map);
+  const keys = [...map.keys()];
+  try {
+    for (let i = 0; i < keys.length; i += 2_000) {
+      const routes = await invoke<Record<string, string>>('agent_library_history_paths', {
+        paths: keys.slice(i, i + 2_000),
+      });
+      for (const [from, to] of Object.entries(routes)) {
+        const destination = normalizePath(to);
+        if (!out.has(destination)) out.set(destination, map.get(from)!);
+      }
+    }
+  } catch (error) {
+    log().warn('读取合并后的溯源路径失败', error);
+  }
+  return out;
 }
 
 /** 写入溯源缓存并同步更新内存缓存 */

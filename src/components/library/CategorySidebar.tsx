@@ -29,6 +29,8 @@ interface Props {
   counts: { all: number; unclassified: number; byId: Record<string, number> };
   /** 侧栏顶部插槽（库根切换器等） */
   header?: React.ReactNode;
+  /** 覆盖展示的标签（示例模式拼接示例标签） */
+  categories?: LibraryCategory[];
 }
 
 type EditState =
@@ -42,11 +44,13 @@ export const CategorySidebar: React.FC<Props> = ({
   onSelect,
   counts,
   header,
+  categories: categoriesOverride,
 }) => {
   const { modal, message } = App.useApp();
-  const categories = useLibraryStore(
+  const storeCategories = useLibraryStore(
     (s) => s.categoriesByRoot[rootId] ?? EMPTY_CATEGORIES,
   );
+  const categories = categoriesOverride ?? storeCategories;
   const addCategory = useLibraryStore((s) => s.addCategory);
   const renameCategory = useLibraryStore((s) => s.renameCategory);
   const removeCategory = useLibraryStore((s) => s.removeCategory);
@@ -123,6 +127,7 @@ export const CategorySidebar: React.FC<Props> = ({
             active={selectedId === category.id}
             hasChildren={children.length > 0}
             collapsed={isCollapsed}
+            readOnly={category.id.startsWith('sample-')}
             onToggle={() => toggle(category.id)}
             onSelect={() => onSelect(category.id)}
             onAddChild={() => openCreate(category.id)}
@@ -142,6 +147,7 @@ export const CategorySidebar: React.FC<Props> = ({
   return (
     <aside
       aria-label="本地库标签"
+      data-guide="library-category-sidebar"
       className="w-56 shrink-0 flex flex-col bg-app-surface border-[1px] border-app-border-2 rounded-md overflow-hidden"
     >
       {header && (
@@ -225,6 +231,7 @@ interface TagRowProps {
   active: boolean;
   hasChildren: boolean;
   collapsed: boolean;
+  readOnly?: boolean;
   onToggle: () => void;
   onSelect: () => void;
   onAddChild: () => void;
@@ -239,6 +246,7 @@ const TagRow: React.FC<TagRowProps> = ({
   active,
   hasChildren,
   collapsed,
+  readOnly,
   onToggle,
   onSelect,
   onAddChild,
@@ -301,16 +309,18 @@ const TagRow: React.FC<TagRowProps> = ({
         {category.name}
       </span>
       <span className="ml-1 text-xs text-app-text-5">{count}</span>
-      <Dropdown trigger={['click']} menu={menu}>
-        <button
-          type="button"
-          aria-label="标签操作"
-          className="ml-1 px-1 text-app-text-5 opacity-0 group-hover:opacity-100"
-          onClick={(e) => e.stopPropagation()}
-        >
-          ⋯
-        </button>
-      </Dropdown>
+      {!readOnly && (
+        <Dropdown trigger={['click']} menu={menu}>
+          <button
+            type="button"
+            aria-label="标签操作"
+            className="ml-1 px-1 text-app-text-5 opacity-0 group-hover:opacity-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            ⋯
+          </button>
+        </Dropdown>
+      )}
     </div>
   );
 };

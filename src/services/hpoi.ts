@@ -1,4 +1,5 @@
 import { request } from '../ipc/network';
+import { searchHpoiIndex } from './hpoi-search';
 
 const BASE = 'https://www.hpoi.net/api';
 const IMG_ROOT = 'https://rfx.hpoi.net/gk';
@@ -33,6 +34,8 @@ export interface HpoiItem {
   textTags?: { tagValue: string; id: number }[] | null;
   workerName?: string;
   detail?: string;
+  category?: string | number;
+  janCodes?: string[];
 }
 
 /** 已确认关联的 hpoi 快照（存 figmemo.jsonl 的 hpoi 字段） */
@@ -46,6 +49,7 @@ export interface HpoiMatch {
   commentCount?: number;
   cover?: string;
   releaseDate?: string;
+  janCodes?: string[];
   tags: string[];
   matchedAt: string;
 }
@@ -53,6 +57,18 @@ export interface HpoiMatch {
 /** 候选（带匹配分，给 UI 展示 top-N） */
 export interface HpoiCandidate extends HpoiMatch {
   score: number;
+  evidence: HpoiMatchEvidence;
+}
+
+type MatchSignal = 'match' | 'different' | 'unknown';
+
+export interface HpoiMatchEvidence {
+  name: 'exact' | 'similar' | 'weak';
+  matchedName?: string;
+  company: MatchSignal;
+  scale: MatchSignal;
+  edition: MatchSignal;
+  category: 'figure' | 'other' | 'unknown';
 }
 
 export interface FigmemoProductInfo {
@@ -110,12 +126,53 @@ export function hpoiCoverUrl(cover?: string): string | undefined {
   return `${IMG_ROOT}/cover/s/${cover}`;
 }
 
-/** 从贴进来的 hpoi 链接/文本里解析词条 id（支持 hobby/111926、纯数字、含其它参数） */
+/** Accept item pages and explicit item IDs; shop URLs and JANs are not item IDs. */
 export function parseHpoiId(input: string): number | null {
-  const s = (input || '').trim();
-  if (!s) return null;
-  const m = s.match(/hobby\/(\d+)/i) || s.match(/(\d{2,})/);
-  return m ? Number(m[1]) : null;
+  const value = input.normalize('NFKC').trim();
+  const number =
+    value.match(/^(?:#|(?:hpoi\s*id|id)\s*[:：]?\s*)(\d+)$/i)?.[1] ??
+    value.match(/^(\d{1,7})$/)?.[1];
+  if (number) return positiveHpoiId(number);
+  if (!/^(?:https?:\/\/|\/\/|\/?hobby\/)/i.test(value)) return null;
+  try {
+    const url = new URL(value, SITE);
+    if (
+      !['hpoi.net', 'www.hpoi.net'].includes(url.hostname) ||
+      !['https:', 'http:'].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return null;
+    return positiveHpoiId(url.pathname.match(/^\/hobby\/(\d+)\/?$/i)?.[1]);
+  } catch {
+    return null;
+  }
+}
+
+function positiveHpoiId(value?: string) {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+export function normalizeJan(value: string): string | undefined {
+  const digits = value
+    .normalize('NFKC')
+    .trim()
+    .replace(/^JAN(?:コード|碼|码)?\s*[:：]?\s*/i, '')
+    .replace(/[\s-]/g, '');
+  if (!/^(?:\d{8}|\d{13})$/.test(digits)) return;
+  let sum = 0;
+  for (let i = 0; i < digits.length - 1; i++) {
+    sum += Number(digits[i]) * ((digits.length - 2 - i) % 2 === 0 ? 3 : 1);
+  }
+  if ((10 - (sum % 10)) % 10 === Number(digits[digits.length - 1]))
+    return digits;
+}
+
+export class HpoiHttpError extends Error {
+  constructor(public readonly status: number) {
+    super(`HPOI HTTP ${status}`);
+  }
 }
 
 // ---------------- 按 id 拉词条（解析详情页 JSON-LD，含日文别名与准确评分） ----------------
@@ -154,11 +211,14 @@ export async function fetchHpoiItemById(itemId: number): Promise<HpoiMatch> {
     maxRetry: 2,
   });
   const html: string = (res.body as any) || '';
-  if (res.status >= 400 || !html) {
-    throw new Error(`打开 hpoi 词条失败 status=${res.status}`);
-  }
+  if (res.status >= 400) throw new HpoiHttpError(res.status);
+  if (!html) throw new Error('HPOI 返回了空详情');
   const prod = extractProduct(html);
   if (!prod) throw new Error('未能从 hpoi 页面解析出词条信息');
+  const canonicalId =
+    typeof prod.url === 'string' ? parseHpoiId(prod.url) : null;
+  if (canonicalId && canonicalId !== itemId)
+    throw new Error('HPOI 返回了不同词条的详情');
   const desc: string = prod.description || '';
   const scaleM = desc.match(
     /比例\s*[:：]\s*(?:[0-9]+\s*[/／]\s*)?([0-9]+(?:\.[0-9]+)?)/,
@@ -170,6 +230,26 @@ export async function fetchHpoiItemById(itemId: number): Promise<HpoiMatch> {
       : [];
   const jp = alt.find((s: string) => /[\u3040-\u30ff]/.test(s));
   const ar = prod.aggregateRating || {};
+  const labelled = [
+    ...decodeHtml(html.replace(/<[^>]+>/g, ' ')).matchAll(
+      /(?:JAN(?:コード|码|碼)?|商品条码|商品條碼)\s*[:：]?\s*(\d{13}|\d{8})(?!\d)/gi,
+    ),
+  ];
+  const janCodes = [
+    ...new Set(
+      [
+        prod.gtin,
+        prod.gtin8,
+        prod.gtin13,
+        prod.jan,
+        prod.janCode,
+        ...labelled.map((entry) => entry[1]),
+      ]
+        .flat()
+        .map((value) => normalizeJan(String(value ?? '')))
+        .filter((value): value is string => Boolean(value)),
+    ),
+  ];
   return {
     itemId,
     nameCN: prod.name || `hpoi ${itemId}`,
@@ -178,8 +258,13 @@ export async function fetchHpoiItemById(itemId: number): Promise<HpoiMatch> {
     scale: scaleM ? Number(scaleM[1]) : undefined,
     rating: ar.ratingValue ? Number(ar.ratingValue) : undefined,
     commentCount: ar.ratingCount ? Number(ar.ratingCount) : undefined,
-    cover: prod.image || undefined,
+    cover: [prod.image]
+      .flat()
+      .find(
+        (value): value is string => typeof value === 'string' && Boolean(value),
+      ),
     releaseDate: prod.releaseDate,
+    janCodes: janCodes.length ? janCodes : undefined,
     tags: [],
     matchedAt: new Date().toISOString(),
   };
@@ -200,7 +285,7 @@ async function hpoiGet(
     bypassProxy: true,
     maxRetry: 2,
   });
-  if (res.status >= 400) throw new Error(`hpoi 请求失败 status=${res.status}`);
+  if (res.status >= 400) throw new HpoiHttpError(res.status);
   const body = res.body as any;
   if (body && body.success === false) {
     throw new Error(body.msg || 'hpoi 接口返回错误');
@@ -254,6 +339,7 @@ const MAKER_ALIAS: Record<string, string[]> = {
 
 function normText(s?: string): string {
   return (s || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/[\s\-_·・:：,，。.()（）[\]「」『』/]/g, '');
 }
@@ -335,9 +421,8 @@ export async function resolveCompanyId(maker: string): Promise<number | null> {
 
 function stripMods(s: string): string {
   return s
-    .replace(/\bVer\.?\b/gi, '')
-    .replace(/illustration by .+/i, '')
-    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/\b(?:illustrated|illustration)\s+by\s+[^（(【[]*/gi, '')
+    .replace(/\b(?:ver|version)\.?\s*$/i, '')
     .trim();
 }
 
@@ -357,7 +442,7 @@ async function queryByMaker(
   return (data.list as HpoiItem[]) || [];
 }
 
-async function searchByKeyword(
+export async function searchByKeyword(
   keyword: string,
   pageSize = 30,
 ): Promise<HpoiItem[]> {
@@ -366,7 +451,9 @@ async function searchByKeyword(
     page: '1',
     pageSize: String(pageSize),
   });
-  return (data.result as HpoiItem[]) || [];
+  if (!Array.isArray(data.result))
+    throw new Error('无法识别 HPOI 搜索接口响应');
+  return data.result as HpoiItem[];
 }
 
 function collectNames(it: HpoiItem): string[] {
@@ -383,27 +470,95 @@ function collectNames(it: HpoiItem): string[] {
   return out;
 }
 
-function scoreCandidate(info: FigmemoProductInfo, it: HpoiItem): number {
-  const p = normText(info.product);
-  let nameScore = 0;
-  for (const n of collectNames(it)) {
-    const nn = normText(n);
-    if (!nn) continue;
-    let s = dice(p, nn);
-    if (p && (p.includes(nn) || nn.includes(p))) s = Math.max(s, 0.92);
-    if (s > nameScore) nameScore = s;
-  }
-  const cScore = companyScore(info.maker, it.companyName);
-  const sScore =
-    info.scale !== undefined &&
-    it.scale !== undefined &&
-    Math.abs(info.scale - it.scale) < 0.01
-      ? 1
-      : 0;
-  return nameScore * 60 + cScore * 30 + sScore * 10;
+const editions = [
+  ['standard', /通常版|普通版|标准版|standard(?:\s+edition)?/i],
+  ['deluxe', /豪[华華]版|deluxe(?:\s+edition)?/i],
+  ['special', /特[別别]版|special(?:\s+edition)?/i],
+  ['limited', /限定版|limited\s+edition/i],
+  ['dress', /ドレス|礼服版|礼服|dress\s*ver/i],
+] as const;
+
+const editionOf = (name: string) =>
+  editions.find(([, pattern]) => pattern.test(name))?.[0];
+
+function productName(name: string) {
+  return normText(
+    editions.reduce(
+      (text, [, pattern]) => text.replace(pattern, ''),
+      stripMods(name),
+    ),
+  );
 }
 
-function toCandidate(it: HpoiItem, score: number): HpoiCandidate {
+export function assessHpoiCandidate(
+  info: FigmemoProductInfo,
+  it: HpoiItem,
+): { score: number; evidence: HpoiMatchEvidence } {
+  const p = productName(info.product);
+  let nameScore = 0;
+  let matchedName: string | undefined;
+  const expectedEdition = editionOf(info.product);
+  const names = collectNames(it);
+  for (const n of names) {
+    const nn = productName(n);
+    if (!nn) continue;
+    let s = dice(p, nn);
+    if (p.length >= 3 && nn.length >= 3 && (p.includes(nn) || nn.includes(p)))
+      s = Math.max(s, 0.9);
+    if (s > nameScore) {
+      nameScore = s;
+      matchedName = n;
+    }
+  }
+  const cScore = companyScore(info.maker, it.companyName);
+  const candidateEditions = names.map(editionOf).filter(Boolean);
+  const evidence: HpoiMatchEvidence = {
+    name: nameScore === 1 ? 'exact' : nameScore >= 0.55 ? 'similar' : 'weak',
+    matchedName,
+    company:
+      !info.maker || !it.companyName
+        ? 'unknown'
+        : cScore >= 0.75
+          ? 'match'
+          : 'different',
+    scale:
+      !info.scale || !it.scale
+        ? 'unknown'
+        : Math.abs(info.scale - it.scale) < 0.01
+          ? 'match'
+          : 'different',
+    edition:
+      !expectedEdition || !candidateEditions.length
+        ? 'unknown'
+        : candidateEditions.includes(expectedEdition)
+          ? 'match'
+          : 'different',
+    category:
+      typeof it.category !== 'string'
+        ? 'unknown'
+        : /杯垫|杯墊|徽章|贴纸|貼紙|挂件|掛件|周边|周邊|抱枕|立牌/.test(
+              it.category,
+            )
+          ? 'other'
+          : /人形|手办|手辦|模型|フィギュア|figure|GK/i.test(it.category)
+            ? 'figure'
+            : 'unknown',
+  };
+  const score =
+    nameScore * 60 +
+    cScore * 27 +
+    (evidence.scale === 'match' ? 9 : 0) +
+    (evidence.edition === 'match' ? 4 : 0) -
+    (evidence.scale === 'different' ? 28 : 0) -
+    (evidence.edition === 'different' ? 18 : 0) -
+    (evidence.category === 'other' ? 45 : 0);
+  return { score: Math.max(0, Math.round(score)), evidence };
+}
+
+export function toHpoiCandidate(
+  info: FigmemoProductInfo,
+  it: HpoiItem,
+): HpoiCandidate {
   return {
     itemId: it.itemId,
     nameCN: it.nameCN || it.name || String(it.itemId),
@@ -416,10 +571,32 @@ function toCandidate(it: HpoiItem, score: number): HpoiCandidate {
     commentCount: undefined,
     cover: it.cover,
     releaseDate: it.releaseDate,
+    janCodes: it.janCodes,
     tags: (it.textTags || []).map((t) => t.tagValue).filter(Boolean),
     matchedAt: '',
-    score,
+    ...assessHpoiCandidate(info, it),
   };
+}
+
+export function canAutoMatchHpoi(
+  info: FigmemoProductInfo,
+  match: HpoiCandidate,
+  runnerUp?: HpoiCandidate,
+) {
+  const { evidence } = match;
+  const edition = editionOf(info.product);
+  const candidateEdition = editionOf(match.nameCN) || editionOf(match.name);
+  return (
+    match.score >= 75 &&
+    evidence.name !== 'weak' &&
+    evidence.company === 'match' &&
+    evidence.scale !== 'different' &&
+    evidence.category !== 'other' &&
+    (edition
+      ? evidence.edition === 'match'
+      : !candidateEdition || candidateEdition === 'standard') &&
+    (!runnerUp || match.score - runnerUp.score >= 8)
+  );
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -453,14 +630,19 @@ export async function searchHpoiWeb(
     maxRetry: 2,
   });
   const html: string = (res.body as any) || '';
+  if (res.status >= 400) throw new HpoiHttpError(res.status);
+  if (!html) throw new Error('HPOI 返回了空搜索页面');
   const out: HpoiItem[] = [];
-  const re = /<li class="media[^"]*">([\s\S]*?)<\/li>/g;
+  const re =
+    /<li\b[^>]*\bclass=["'][^"']*\bmedia\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(html))) {
     const block = m[1];
-    const idM = block.match(/href="hobby\/(\d+)"/);
-    if (!idM) continue;
-    const itemId = Number(idM[1]);
+    const itemId = [...block.matchAll(/\bhref=["']([^"']+)["']/gi)]
+      .filter((entry) => /hobby\//i.test(entry[1]))
+      .map((entry) => parseHpoiId(entry[1]))
+      .find((id): id is number => id !== null);
+    if (!itemId) continue;
     if (out.some((x) => x.itemId === itemId)) continue;
     const nameM = block.match(
       /<h4[^>]*class="media-heading"[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/,
@@ -482,14 +664,18 @@ export async function searchHpoiWeb(
     });
     if (out.length >= max) break;
   }
+  if (
+    !out.length &&
+    !/<title[^>]*>[^<]*(?:搜索[^<]*Hpoi|Hpoi[^<]*搜索)/i.test(html)
+  ) {
+    throw new Error('无法识别 HPOI 网页搜索响应');
+  }
   return out;
 }
 
 /**
  * 找 hpoi 候选（用户定案「2+1」，多次「重新查询」自动翻页）：
- * - 前 `webCount`(默认2) 条：hpoi **网站搜索页**顺序（`/search?keyword=商品名 厂商`，与浏览器一致）
- * - 后 `selfCount`(默认1) 条：厂商目录 + `/api/search` 汇总打分（比例硬过滤）
- * exclude：已展示过的 id；再次调用时两批各自前进（网页 +webCount、自研 +selfCount）。
+ * 保留网页与自研候选配额，各来源先按商品证据排序，再合并排序。
  */
 export async function findHpoiCandidates(
   info: FigmemoProductInfo,
@@ -514,14 +700,34 @@ export async function findHpoiCandidates(
   };
   const cid = await resolveCompanyId(info.maker);
   const stripped = stripMods(kw);
-  if (cid) add(await queryByMaker(cid, kw));
+  if (cid) add(await queryByMaker(cid, kw).catch(() => []));
   // /api/search 索引了 alternateName，能捞到列表接口(query-v2)捞不到的本地化条目——始终并入
-  add(await searchByKeyword(kw, 50));
+  add(await searchByKeyword(kw, 50).catch(() => []));
   if (stripped && stripped !== kw) {
     await delay(200);
-    if (cid) add(await queryByMaker(cid, stripped));
+    if (cid) add(await queryByMaker(cid, stripped).catch(() => []));
     await delay(200);
-    add(await searchByKeyword(stripped, 50));
+    add(await searchByKeyword(stripped, 50).catch(() => []));
+  }
+  if (
+    ![...bag.values()].some(
+      (item) => assessHpoiCandidate(info, item).score >= 75,
+    )
+  ) {
+    const indexed = await searchHpoiIndex(stripped || kw, 60).catch(() => []);
+    add(
+      indexed
+        .filter((hit) => hit.kind === 'hobby')
+        .map((hit) => ({
+          itemId: hit.id,
+          nameCN: hit.name,
+          name: hit.nameJa,
+          companyName: hit.companyName,
+          category: hit.category,
+          cover: hit.cover,
+          releaseDate: hit.releaseDate,
+        })),
+    );
   }
 
   const keywordFull = [kw, info.maker].filter(Boolean).join(' ');
@@ -539,30 +745,29 @@ export async function findHpoiCandidates(
     }
   }
   const promoted = web
-    .filter((it) => !excluded.has(it.itemId))
+    .map((it) => toHpoiCandidate(info, { ...it, ...bag.get(it.itemId) }))
+    .filter(
+      (it) =>
+        !excluded.has(it.itemId) &&
+        it.evidence.category !== 'other' &&
+        it.evidence.scale !== 'different',
+    )
+    .sort((a, b) => b.score - a.score)
     .slice(0, webCount);
 
   const selfRanked = [...bag.values()]
-    .filter((it) => scalePass(it) && !excluded.has(it.itemId))
-    .map((it) => ({ it, score: scoreCandidate(info, it) }));
+    .filter(
+      (it) =>
+        scalePass(it) &&
+        !excluded.has(it.itemId) &&
+        !promoted.some((candidate) => candidate.itemId === it.itemId),
+    )
+    .map((it) => toHpoiCandidate(info, it))
+    .filter((it) => it.evidence.category !== 'other');
   selfRanked.sort((a, b) => b.score - a.score);
   const selfPicked = selfRanked.slice(0, selfCount);
 
-  const out: HpoiCandidate[] = [];
-  const seen = new Set<number>();
-  for (const it of promoted) {
-    if (it?.itemId && !seen.has(it.itemId)) {
-      seen.add(it.itemId);
-      out.push(toCandidate(it, scoreCandidate(info, it)));
-    }
-  }
-  for (const { it, score } of selfPicked) {
-    if (it?.itemId && !seen.has(it.itemId)) {
-      seen.add(it.itemId);
-      out.push(toCandidate(it, score));
-    }
-  }
-  return out;
+  return [...promoted, ...selfPicked].sort((a, b) => b.score - a.score);
 }
 
 /** 候选 → 落库快照 */

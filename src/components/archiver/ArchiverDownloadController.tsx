@@ -150,7 +150,10 @@ export const ArchiverDownloadController: React.FC = () => {
   };
 
   return (
-    <section className="p-4 bg-app-surface rounded-md mt-3 border-[1px]">
+    <section
+      data-guide="browse-download-config"
+      className="p-4 bg-app-surface rounded-md mt-3 border-[1px]"
+    >
       <h2 className="font-bold mb-4">批量下载与订阅</h2>
       <Form<DownloadFilter>
         layout="inline"
@@ -192,7 +195,10 @@ export const ArchiverDownloadController: React.FC = () => {
         </Form.Item>
       </Form>
       <hr className="my-4" />
-      <section className="flex items-center space-x-2">
+      <section
+        data-guide="browse-subscribe-row"
+        className="flex items-center space-x-2"
+      >
         <Button type="primary" onClick={onStartDownload} disabled={!creator}>
           开始下载全部
         </Button>

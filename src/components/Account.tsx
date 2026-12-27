@@ -1,4 +1,4 @@
-import { App, Avatar, Form, Input, Modal } from 'antd';
+import { App, Avatar, ButtonProps, Form, Input, Modal } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { useAppStateStore } from '../stores/app-state';
 import { getAccountInfo } from '../twitter/api';
@@ -9,6 +9,7 @@ import { useForm } from 'antd/es/form/Form';
 import { parseCookie, stringifyCookie } from '../utils/cookie';
 import { useSettingsStore } from '../stores/settings';
 import { mediaProxyUrl } from '../utils/media-proxy';
+import { getErrorMessage } from '../utils/error';
 import clsx from 'clsx';
 
 export const Account: React.FC = () => {
@@ -25,6 +26,18 @@ export const Account: React.FC = () => {
   const [form] = useForm();
   const { message } = App.useApp();
   const iconOnly = useSettingsStore((s) => s.sidebar?.iconOnly === true);
+
+  // 真机引导可以请求打开/关闭登录弹窗（例如引导「填写 auth_token / ct0」步骤）
+  useEffect(() => {
+    const openLogin = () => setModalOpen(true);
+    const closeLogin = () => setModalOpen(false);
+    window.addEventListener('p-spider:open-account-login', openLogin);
+    window.addEventListener('p-spider:close-account-login', closeLogin);
+    return () => {
+      window.removeEventListener('p-spider:open-account-login', openLogin);
+      window.removeEventListener('p-spider:close-account-login', closeLogin);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -72,17 +85,43 @@ export const Account: React.FC = () => {
   }, [cookieString]);
 
   const onFormFinished = async (values: Record<string, string>) => {
+    // 清理粘贴时可能带上的首尾空白/换行，避免 Cookie 头格式异常
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(values)) {
+      cleaned[k] = String(v ?? '').trim();
+    }
+    if (!cleaned.auth_token || !cleaned.ct0) {
+      message.error('请填写 auth_token 和 ct0');
+      return;
+    }
+    const newCookieString = stringifyCookie(cleaned);
     setModalLoading(true);
-    const newCookieString = stringifyCookie(values);
-
     try {
-      const accountInfo = await getAccountInfo(newCookieString);
+      // 手动登录也做少量重试，兼容代理刚切换/首包偶发返回异常页的情况
+      let accountInfo: TwitterAccountInfo | null = null;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          accountInfo = await getAccountInfo(newCookieString);
+          break;
+        } catch (err: unknown) {
+          lastErr = err;
+          if (attempt < 2) {
+            await new Promise<void>((resolve) =>
+              window.setTimeout(resolve, 500 * (attempt + 1)),
+            );
+          }
+        }
+      }
+      if (!accountInfo) throw lastErr;
       setAccountInfo(accountInfo);
       setModalOpen(false);
       setCookieString(newCookieString);
     } catch (err: unknown) {
       log.error(err);
-      message.error('无法登录，请检查 Cookie 或代理配置是否正确');
+      message.error(
+        `无法登录：${getErrorMessage(err) || '请检查 Cookie 或代理配置是否正确'}`,
+      );
     } finally {
       setModalLoading(false);
     }
@@ -99,6 +138,7 @@ export const Account: React.FC = () => {
       <div className={iconOnly ? 'px-1' : 'px-4'}>
         <section
           aria-label="个人信息"
+          data-guide="sidebar-account"
           className={clsx(
             'flex flex-col justify-center items-center border-b-[1px] border-[rgba(255,255,255,0.5)]',
             iconOnly ? 'py-3' : 'py-6',
@@ -173,6 +213,9 @@ export const Account: React.FC = () => {
         onCancel={() => setModalOpen(false)}
         open={modalOpen}
         title="设置 Twitter 的 Cookie"
+        okButtonProps={
+          { 'data-guide': 'account-modal-submit' } as unknown as ButtonProps
+        }
       >
         <Form
           labelCol={{ span: 5 }}
@@ -191,7 +234,10 @@ export const Account: React.FC = () => {
               },
             ]}
           >
-            <Input placeholder="名称为 auth_token 的值" />
+            <Input
+              data-guide="account-modal-auth-token"
+              placeholder="名称为 auth_token 的值"
+            />
           </FormItem>
           <FormItem
             name="ct0"
@@ -203,7 +249,7 @@ export const Account: React.FC = () => {
               },
             ]}
           >
-            <Input placeholder="名称为 ct0 的值" />
+            <Input data-guide="account-modal-ct0" placeholder="名称为 ct0 的值" />
           </FormItem>
         </Form>
         <p className="mt-2">

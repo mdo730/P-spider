@@ -30,6 +30,7 @@ import MediaType from '../enums/MediaType';
 import { Subscription } from '../interfaces/Subscription';
 import { retweetModeOf } from '../stores/subscription';
 import { pinUserFolderName } from '../services/user-folders';
+import { routedDownloadDir } from '../services/download-routing';
 import xIcon from '../assets/platform-icons/x.png';
 import pawchiveIcon from '../assets/platform-icons/pawchive.png';
 import pixivIcon from '../assets/platform-icons/pixiv.svg';
@@ -320,7 +321,12 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
         media: { id: '', type: MediaType.Photo },
       } as unknown as Parameters<typeof resolveVariables>[1],
     );
-    const dir = await path.join(settings.download.saveDirBase, dirName);
+    const dir = await routedDownloadDir(
+      settings.download.saveDirBase,
+      await path.join(settings.download.saveDirBase, dirName),
+      sub.source,
+      { id: '', username: sub.username },
+    );
     if (await fs.exists(dir)) {
       await showInFolder(dir);
     } else {
@@ -359,7 +365,10 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
   };
 
   return (
-    <li className="flex items-center justify-between p-3 border-[1px] border-app-border-2 rounded-md">
+    <li
+      data-agent-snapshot-id={sub.id}
+      className="flex items-center justify-between p-3 border-[1px] border-app-border-2 rounded-md"
+    >
       <div className="flex items-center min-w-0">
         <div className="relative shrink-0">
           <Avatar src={avatarSrc} size={42} alt="头像">
@@ -590,6 +599,7 @@ const SubscriptionCompact: React.FC<{
       }}
     >
       <div
+        data-agent-snapshot-id={sub.id}
         title={`${sub.username}（右键：开关 / 检查 / 删除）`}
         className={`relative flex w-[64px] cursor-default flex-col items-center rounded-md border-[1px] border-app-border-1 bg-app-surface p-0.5 transition-shadow hover:ring-2 hover:ring-ant-color-primary ${
           sub.enabled ? '' : 'opacity-50'

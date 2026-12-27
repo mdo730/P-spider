@@ -68,21 +68,25 @@ export async function getAccountInfo(
     }),
   });
   ensureResponse(res);
-  const html = res.body as string;
+  const html = (res.body as string) || '';
   const nameMatch = html.match(/"screen_name":"(.*?)"/);
-  if (nameMatch === null) throw new Error('Cannot find name in response');
-
+  if (nameMatch === null) {
+    // 常见原因：Cookie 已失效（X 返回登录/访客页），或请求没有经过可用代理（返回了重定向/拦截页）
+    throw new Error(
+      '未从 X 页面获取到账号信息：Cookie 可能已失效，或请求未经过可用代理（请检查代理 / 系统代理设置）',
+    );
+  }
   const avatarMatch = html.match(/"profile_image_url_https":"(.*?)"/);
-  if (avatarMatch === null) throw new Error('Cannot find avatar in response');
 
   return {
     screenName: nameMatch[1],
-    avatar: avatarMatch[1],
+    // 个别页面变体可能没有头像字段，不应因此判定登录失败
+    avatar: avatarMatch ? avatarMatch[1] : '',
   };
 }
 
-export async function getUser(screenName: string): Promise<TwitterUser> {
-  const resp = await request({
+async function requestUser(screenName: string, maxRetry?: number) {
+  return request({
     method: 'GET',
     responseType: 'json',
     url: `https://${HOST}/i/api/graphql/NimuplG1OB7Fd2btCLdBOw/UserByScreenName`,
@@ -108,7 +112,12 @@ export async function getUser(screenName: string): Promise<TwitterUser> {
       }),
     },
     headers: getCommonHeaders(),
+    maxRetry,
   });
+}
+
+export async function getUser(screenName: string): Promise<TwitterUser> {
+  const resp = await requestUser(screenName);
   ensureResponse(resp);
 
   const data = R.path(['data', 'user', 'result', 'legacy'])(resp.body) as any;
@@ -127,6 +136,72 @@ export async function getUser(screenName: string): Promise<TwitterUser> {
     mediaCount: data?.media_count,
     registerTime: dayjs(data.created_at),
   };
+}
+
+export interface TwitterAccountProbe {
+  state: 'present' | 'absent' | 'unknown';
+  detail: string;
+  username: string;
+}
+
+function unavailableReason(result: any): string | undefined {
+  const reason = result?.reason;
+  return result?.__typename === 'UserUnavailable' &&
+    typeof reason === 'string' &&
+    /^(suspended|deactivated|not[ _]?found|usernotfound)$/i.test(reason)
+    ? reason
+    : undefined;
+}
+
+/** Only explicit X account results are evidence. Transport and auth failures are unknown. */
+export async function probeTwitterAccount(
+  username: string,
+  expectedId: string,
+): Promise<TwitterAccountProbe> {
+  const unknown = (detail: string): TwitterAccountProbe => ({
+    state: 'unknown', detail, username,
+  });
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(username)) return unknown('历史用户名无效');
+  if (!parseCookie(useAppStateStore.getState().cookieString).ct0)
+    return unknown('X 登录未配置');
+  try {
+    const { status, body } = await requestUser(username, 1);
+    if (status === 429) return unknown('X 限流');
+    if (status === 401 || status === 403) return unknown('X 登录或访问权限异常');
+    if (status !== 200) return unknown(`X 返回 HTTP ${status}`);
+    const result = body?.data?.user?.result;
+    if (Array.isArray(body?.errors) && body.errors.length)
+      return unknown('X 返回 GraphQL 错误');
+    const foundId = result?.rest_id;
+    if (foundId && expectedId && foundId !== expectedId)
+      return unknown('该用户名现属不同账号');
+    const name = result?.core?.screen_name ?? result?.legacy?.screen_name;
+    if (result?.__typename === 'User' && foundId &&
+        typeof name === 'string' && name.toLowerCase() === username.toLowerCase()) {
+      return { state: 'present', detail: 'X 返回对应用户及账号 ID', username };
+    }
+    const reason = unavailableReason(result);
+    if (reason && (foundId === expectedId || /^suspended$/i.test(reason))) {
+      return { state: 'absent', detail: `X 标记账号不可用（${reason}）`, username };
+    }
+    if (reason && /^\d+$/.test(expectedId)) {
+      // A missing screen name may have been changed. Query that recorded ID
+      // through the existing X account timeline entry point before deciding.
+      const byId = await requestUserTweets(expectedId, undefined, 1, 1);
+      if (byId.status !== 200 || byId.body?.errors?.length)
+        return unknown(`X 未能核验历史账号 ID（HTTP ${byId.status}）`);
+      const identity = byId.body?.data?.user?.result;
+      const newName = identity?.core?.screen_name ?? identity?.legacy?.screen_name;
+      if (identity?.__typename === 'User' && identity.rest_id === expectedId && typeof newName === 'string')
+        return { state: 'present', detail: 'X 按历史账号 ID 返回仍存在的账号', username: newName };
+      const idReason = unavailableReason(identity);
+      if (idReason)
+        return { state: 'absent', detail: `X 按历史账号 ID 标记不可用（${idReason}）`, username };
+    }
+    return unknown('X 未返回可核验的账号状态');
+  } catch {
+    return unknown('代理、网络或响应格式异常');
+  }
 }
 
 const mapTwitterPosts = (posts: any[]) => {
@@ -365,15 +440,13 @@ export async function getUserMedias(
   };
 }
 
-export async function getUserTweets(
+function requestUserTweets(
   userId: string,
-  cursor?: string,
-  count = 20,
-): Promise<{
-  twitterPosts: TwitterPost[];
-  cursor: string | null;
-}> {
-  const resp = await request({
+  cursor: string | undefined,
+  count: number,
+  maxRetry?: number,
+) {
+  return request({
     method: 'GET',
     url: `https://${HOST}/i/api/graphql/9zyyd1hebl7oNWIPdA8HRw/UserTweets`,
     responseType: 'json',
@@ -419,7 +492,19 @@ export async function getUserTweets(
       }),
     },
     headers: getCommonHeaders(),
+    maxRetry,
   });
+}
+
+export async function getUserTweets(
+  userId: string,
+  cursor?: string,
+  count = 20,
+): Promise<{
+  twitterPosts: TwitterPost[];
+  cursor: string | null;
+}> {
+  const resp = await requestUserTweets(userId, cursor, count);
   ensureResponse(resp);
 
   const extractTwitterPosts = (

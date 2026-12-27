@@ -8,12 +8,14 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   download: {
     saveDirBase: '',
-    dirTemplate: '',
+    // 新用户默认按作者名分文件夹（老用户已保存的模板保持不变）
+    dirTemplate: '%USER_NAME%',
     fileNameTemplate:
       '%POST_TIME% %USER_SCREEN_NAME% %POST_ID%-%MEDIA_INDEX%%EXT%',
     pawchiveFileNameTemplate: '%MEDIA_INDEX,w=2%_%TITLE%%EXT%',
     sameFileSkip: true,
     gifToRealGif: false,
+    autoRetryFailed: true,
   },
   app: {
     writeLogs: false,
@@ -41,8 +43,10 @@ export const DEFAULT_SETTINGS: Settings = {
     explorerMenu: true,
   },
   guide: {
-    // 首次启动自动打开「使用指南」
-    showOnStart: true,
+    // 旧版假界面新手引导自动弹出标记（已由真机「启动引导」取代）
+    showOnStart: false,
+    // 新版真机启动引导：新装默认未完成（首次启动自动播放）；老用户迁移时标记已完成不强制弹出
+    onboardingDone: false,
   },
   subscription: {
     // 订阅列表视图：详细 / 精简
@@ -81,4 +85,4 @@ export const DEFAULT_SETTINGS: Settings = {
   },
 };
 
-export const CURRENT_SETTINGS_VERSION = 8;
+export const CURRENT_SETTINGS_VERSION = 10;

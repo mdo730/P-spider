@@ -111,7 +111,7 @@ function main() {
   console.log('  输入:', IN);
   console.log('  输出:', OUT);
 
-  const meta = { v: 1, builtAt: new Date().toISOString(), source: IN, counts: {} };
+  const meta = { v: 1, builtAt: new Date().toISOString(), source: 'hpoi-seed', counts: {} };
   let maxId = 0;
 
   const kinds = ['hobby', 'company', 'series', 'works', 'charactar', 'person'];

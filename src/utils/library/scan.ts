@@ -157,6 +157,11 @@ export interface LibraryRootFolder extends LibraryFolderSummary {
   path: string;
   /** 目录修改时间（毫秒），近似「最近下载时间」 */
   mtime?: number;
+  /** 空库/引导时展示的示例文件夹（不是真实目录，不会读写磁盘） */
+  sample?: boolean;
+  sampleCategoryIds?: string[];
+  sampleTagNames?: string[];
+  sampleRecognized?: boolean;
 }
 
 export interface LibrarySubFolder extends LibraryFolderSummary {
