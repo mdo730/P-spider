@@ -25,6 +25,7 @@ import { InfiniteScroll } from '../components/InfiniteScroll';
 import { GridViewItemActions } from '../components/homepage/GridViewItemActions';
 import { SampleBrowsePreview } from '../components/browse/SampleBrowsePreview';
 import { useRealGuideStore } from '../stores/real-guide';
+import { useNearViewport } from '../hooks/useNearViewport';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import { PlatformCreator } from '../platforms';
 import { pixivImageHeaders, PixivWork, PixivWorkType } from '../services/pixiv';
@@ -61,10 +62,13 @@ const INTERVAL_OPTIONS = [
 
 /** 经后端（走代理 + Referer）拉取的缩略图，避免 i.pximg.net 防盗链裂图 */
 const PixivThumb: React.FC<{ url: string; alt?: string }> = ({ url, alt }) => {
-  const src = useRemoteImageSrc(url, { headers: pixivImageHeaders() });
+  const [ref, near] = useNearViewport<HTMLImageElement>();
+  const src = useRemoteImageSrc(url, { headers: pixivImageHeaders(), enabled: near });
   return (
     <img
+      ref={ref}
       alt={alt || 'pixiv'}
+      decoding="async"
       src={src}
       loading="lazy"
       className="object-cover w-full h-full transform transition-transform group-hover:scale-105"
@@ -248,8 +252,7 @@ export const PixivPage: React.FC = () => {
               description={
                 <div className="space-y-2">
                   <p>
-                    请到「设置 → pixiv」粘贴 <b>refresh_token</b>
-                    （推荐，长期有效）；Cookie 为可选兜底。
+                    在设置中打开 pixiv 登录页。登录后可以浏览作者作品，在作者页选择订阅更新。
                   </p>
                   <Button type="primary" onClick={goSettings}>
                     去设置

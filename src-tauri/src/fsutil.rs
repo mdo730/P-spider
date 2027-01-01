@@ -3,6 +3,51 @@ use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+// 站点清单和自动标签较大。直接接收 UTF-8 文本，避免前端展开成数百万个数字。
+fn store_site_json(dir: &Path, name: &str, json: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if !matches!(name, "moeyo-site" | "figmemo-site" | "moeyo-tags" | "figmemo-tags") {
+        return Err(Error::new(ErrorKind::InvalidInput, "未知站点缓存"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!(".{name}-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut out = std::fs::File::create_new(&temp)?;
+    let result = out.write_all(json.as_bytes());
+    drop(out);
+    let result = result.and_then(|_| std::fs::rename(&temp, dir.join(format!("{name}.json"))));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn write_site_json(app: tauri::AppHandle, name: String, json: String) -> Result<(), String> {
+    let dir = app.path_resolver().app_data_dir().ok_or("无法定位应用数据目录")?;
+    tauri::async_runtime::spawn_blocking(move || store_site_json(&dir, &name, &json))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[test]
+fn site_json_replaces_only_derived_data() -> std::io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("pspider-site-test-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir)?;
+    for name in ["moeyo-site", "figmemo-site", "moeyo-tags", "figmemo-tags"] {
+        store_site_json(&dir, name, "{}")?;
+        let json = r#"{"title":"测试🎨","id":"01"}"#;
+        store_site_json(&dir, name, json)?;
+        assert_eq!(std::fs::read_to_string(dir.join(format!("{name}.json")))?, json);
+    }
+    for name in ["moeyo-tags-user", "settings", "../moeyo-site"] {
+        assert!(store_site_json(&dir, name, "{}").is_err());
+    }
+    assert_eq!(std::fs::read_dir(&dir)?.count(), 4);
+    std::fs::remove_dir_all(dir)
+}
+
 /// 批量读取路径的修改时间（毫秒时间戳）；路径不存在或读取失败返回 None。
 /// 用途：本地库按日期排序（文件夹取目录自身 mtime，文件取文件 mtime）。
 #[tauri::command]
@@ -522,6 +567,43 @@ pub async fn summarize_library_folder(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFolderCheck {
+    dir: String,
+    expected_mtime: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", content = "folder", rename_all = "camelCase")]
+pub enum LibraryFolderCheckResult {
+    Unchanged,
+    Scanned(RootFolderSummary),
+    Unavailable,
+}
+
+#[tauri::command]
+pub async fn check_library_folders(
+    folders: Vec<LibraryFolderCheck>,
+) -> Result<Vec<LibraryFolderCheckResult>, String> {
+    if folders.len() > 32 {
+        return Err("本地库检查的单批目录过多".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || check_library_folders_sync(folders))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn check_library_folders_sync(folders: Vec<LibraryFolderCheck>) -> Vec<LibraryFolderCheckResult> {
+    folders.into_iter().map(|folder| {
+        match summarize_library_folder_sync(&folder.dir, folder.expected_mtime) {
+            Ok(Some(summary)) => LibraryFolderCheckResult::Scanned(summary),
+            Ok(None) => LibraryFolderCheckResult::Unchanged,
+            Err(_) => LibraryFolderCheckResult::Unavailable,
+        }
+    }).collect()
+}
+
 fn summarize_library_folder_sync(
     dir: &str,
     expected_mtime: Option<u64>,
@@ -562,6 +644,95 @@ fn summarize_library_folder_sync(
         platform: if has_sub { "pawchive" } else { "twitter" },
         mtime,
     }))
+}
+
+#[cfg(test)]
+mod root_check_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn root_batch_detects_nested_changes_without_top_mtime_change() {
+        let nonce = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("pspider-root-check-{}-{nonce}", std::process::id()));
+        let author = root.join("author");
+        let post = author.join("post");
+        let flat = root.join("flat");
+        let missing = root.join("missing");
+        std::fs::create_dir_all(&post).unwrap();
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(post.join("one.jpg"), []).unwrap();
+        let first = summarize_library_folder_sync(author.to_str().unwrap(), None).unwrap().unwrap();
+        let flat_mtime = summarize_library_folder_sync(flat.to_str().unwrap(), None).unwrap().unwrap().mtime;
+        assert!(flat_mtime.is_some());
+        std::fs::write(post.join("two.mp4"), []).unwrap();
+
+        let scan = || check_library_folders_sync(vec![
+            LibraryFolderCheck { dir: author.to_str().unwrap().into(), expected_mtime: None },
+            LibraryFolderCheck { dir: flat.to_str().unwrap().into(), expected_mtime: flat_mtime },
+            LibraryFolderCheck { dir: missing.to_str().unwrap().into(), expected_mtime: None },
+        ]);
+        let updated = scan();
+        let LibraryFolderCheckResult::Scanned(updated) = &updated[0] else { panic!("nested summary missing") };
+        assert_eq!(updated.mtime, first.mtime);
+        assert_eq!(updated.media_count, 2);
+        let results = scan();
+        assert!(matches!(results[1], LibraryFolderCheckResult::Unchanged));
+        assert!(matches!(results[2], LibraryFolderCheckResult::Unavailable));
+
+        std::fs::remove_file(post.join("one.jpg")).unwrap();
+        let removed = scan();
+        let LibraryFolderCheckResult::Scanned(removed) = &removed[0] else { panic!("nested summary missing") };
+        assert_eq!(removed.mtime, first.mtime);
+        assert_eq!(removed.media_count, 1);
+        assert_eq!(removed.cover_kind, Some("video"));
+        std::fs::remove_file(post.join("two.mp4")).unwrap();
+        std::fs::remove_dir(&post).unwrap();
+        std::fs::remove_dir(&author).unwrap();
+        std::fs::remove_dir(&flat).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "read-only benchmark, requires PSPIDER_PROBE_ROOT"]
+    fn root_batch_benchmark() {
+        let directory = std::env::var("PSPIDER_PROBE_ROOT").unwrap();
+        let folders: Vec<_> = summarize_library_root_sync(&directory).unwrap().iter()
+            .filter_map(|folder| summarize_library_folder_sync(&folder.path, None).ok().flatten())
+            .collect();
+        let flat = folders.iter().filter(|folder| folder.platform == "twitter").count();
+        let mut old = Vec::new();
+        let mut checked = Vec::new();
+        let mut changed = 0;
+        for _ in 0..7 {
+            let start = Instant::now();
+            for folder in &folders {
+                if summarize_library_folder_sync(&folder.path, folder.mtime).unwrap().is_some() {
+                    changed += 1;
+                }
+            }
+            old.push(start.elapsed().as_millis());
+            let start = Instant::now();
+            for batch in folders.chunks(16) {
+                let result = check_library_folders_sync(batch.iter().map(|folder| LibraryFolderCheck {
+                    dir: folder.path.clone(),
+                    expected_mtime: if folder.platform == "twitter" { folder.mtime } else { None },
+                }).collect());
+                for (result, folder) in result.iter().zip(batch) {
+                    match result {
+                        LibraryFolderCheckResult::Unchanged => assert_eq!(folder.platform, "twitter"),
+                        LibraryFolderCheckResult::Scanned(updated) => changed += usize::from(updated.media_count != folder.media_count),
+                        LibraryFolderCheckResult::Unavailable => panic!("benchmark directory changed or is unavailable"),
+                    }
+                }
+            }
+            checked.push(start.elapsed().as_millis());
+        }
+        old.sort_unstable();
+        checked.sort_unstable();
+        println!("folders={} flat={flat} nested={} metadata_only_ms_median={} with_nested_ms_median={} ipc_batches={} changed_during_probe={changed}",
+            folders.len(), folders.len()-flat, old[3], checked[3], folders.len().div_ceil(16));
+    }
 }
 
 /// 扫描文件夹：递归库文件（含 mtime）+ 根目录散落文件 + 直接子文件夹汇总（含 mtime）。

@@ -26,10 +26,13 @@ import {
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { create } from 'zustand';
 import { PageHeader } from '../components/PageHeader';
 import {
   addHpoiComment,
@@ -39,7 +42,6 @@ import {
   fetchExhobbyPics,
   fetchHpoiComments,
   fetchHpoiIntelDetail,
-  fetchIntelFeed,
   formatHpoiPrice,
   HpoiComment,
   HPOI_CATEGORY_ID,
@@ -83,6 +85,7 @@ import {
   hpoiAlbumUrl,
   setHpoiCookie,
 } from '../services/hpoi-album';
+import { useNearViewport } from '../hooks/useNearViewport';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import { handleImageMenuKey, imageMenuItems } from '../utils/image-menu';
 import { MakerPicker, MakerOption } from '../components/figmemo/MakerPicker';
@@ -98,6 +101,8 @@ import { searchHpoiWeb } from '../services/hpoi';
 import moeyoIcon from '../assets/platform-icons/moeyo.png';
 import figmemoIcon from '../assets/platform-icons/figmemo.png';
 import { useHpoiAuthStore } from '../stores/hpoi-auth';
+import { getIntelFeedSession } from '../services/intel-feed-session';
+import { WindowedGrid } from '../components/WindowedGrid';
 import { useSiteCacheStore } from '../stores/site-cache';
 import { openUrl } from '../utils/shell';
 
@@ -176,6 +181,27 @@ type IntelView =
   | { kind: 'album'; item: HpoiAlbum }
   | { kind: 'related'; related: IntelRelated };
 
+interface IntelArticleSession {
+  item: HpoiIntel;
+  detail: HpoiDetail | null;
+  loading: boolean;
+  history: IntelView[];
+}
+
+// 只保留当前词条和阅读位置，切换站点时仍可卸载页面及图片。
+const useIntelArticleSession = create<{ article: IntelArticleSession | null }>(
+  () => ({ article: null }),
+);
+let intelDetailScrollTop = 0;
+let intelTabSelection = 'intel';
+
+function clearIntelArticle() {
+  intelDetailScrollTop = 0;
+  if (useIntelArticleSession.getState().article) {
+    useIntelArticleSession.setState({ article: null });
+  }
+}
+
 /** 带 Referer 经后端拉取的 hpoi 图（防防盗链裂图） */
 const HpoiImg: React.FC<{
   src?: string;
@@ -184,16 +210,28 @@ const HpoiImg: React.FC<{
   height?: number;
   className?: string;
   wrapperClassName?: string;
-}> = ({ src, ...rest }) => {
+  eager?: boolean;
+}> = ({ src, eager, wrapperClassName, ...rest }) => {
   const { message } = App.useApp();
-  const s = useRemoteImageSrc(src, { headers: HPOI_IMG_HEADERS });
-  const body = !s ? (
-    <div
-      className="rounded-md bg-app-surface-2"
+  const [ref, near] = useNearViewport<HTMLSpanElement>();
+  const [previewing, setPreviewing] = useState(false);
+  const image = useRemoteImageSrc(src, {
+    headers: HPOI_IMG_HEADERS,
+    enabled: eager || near || previewing,
+  });
+  const body = (
+    <span
+      ref={ref}
+      className={wrapperClassName || 'inline-block shrink-0 max-w-full'}
       style={{ width: rest.width, height: rest.height }}
-    />
-  ) : (
-    <Image src={s} {...rest} />
+    >
+      {image ? (
+        <Image src={image} {...rest} wrapperClassName={wrapperClassName}
+          decoding="async" preview={{ onVisibleChange: setPreviewing }} />
+      ) : (
+        <span className="block min-h-8 min-w-8 w-full h-full rounded-md bg-app-surface-2" />
+      )}
+    </span>
   );
   if (!src) return body;
   const ctx = { remoteUrl: src, headers: HPOI_IMG_HEADERS };
@@ -219,11 +257,14 @@ const HpoiAvatar: React.FC<{ src?: string; name?: string; size?: number }> = ({
   name,
   size = 32,
 }) => {
-  const s = useRemoteImageSrc(src, { headers: HPOI_IMG_HEADERS });
+  const [ref, near] = useNearViewport<HTMLSpanElement>();
+  const image = useRemoteImageSrc(src, { headers: HPOI_IMG_HEADERS, enabled: near });
   return (
-    <Avatar src={s} size={size} className="shrink-0">
-      {(name || '?').slice(0, 1)}
-    </Avatar>
+    <span ref={ref} className="inline-flex shrink-0">
+      <Avatar src={image} size={size}>
+        {(name || '?').slice(0, 1)}
+      </Avatar>
+    </span>
   );
 };
 
@@ -582,6 +623,7 @@ const HpoiDetailView: React.FC<{
             <div className="flex flex-wrap gap-2">
               {detail.images.map((url) => (
                 <HpoiImg
+                  eager
                   key={url}
                   src={url}
                   width={150}
@@ -603,6 +645,7 @@ const HpoiDetailView: React.FC<{
             <div className="flex flex-wrap gap-2">
               {detail.userPhotos.map((url) => (
                 <HpoiImg
+                  eager
                   key={url}
                   src={url}
                   width={160}
@@ -636,6 +679,7 @@ const HpoiDetailView: React.FC<{
             <div className="flex flex-wrap gap-2">
               {exh.list.map((url) => (
                 <HpoiImg
+                  eager
                   key={url}
                   src={url}
                   width={160}
@@ -924,10 +968,11 @@ const SpinCenter: React.FC = () => (
   </div>
 );
 
-// 会话级缓存：切走再切回保持列表与筛选
-let cacheKey = '';
-let cacheItems: HpoiIntel[] | null = null;
-let cacheCursor: string | undefined;
+// 切回情报页时恢复筛选条件。
+const intelFilters = { categoryId: HPOI_CATEGORY_ID.手办 as number, subType: 'all' as HpoiIntelSubType };
+
+const intelItemKey = (item: HpoiIntel) => JSON.stringify([item.itemId, item.eventType, item.title]);
+const albumItemKey = (item: HpoiAlbum) => item.itemId;
 
 function dedupeAlbums(arr: HpoiAlbum[]): HpoiAlbum[] {
   const seen = new Set<number>();
@@ -944,7 +989,9 @@ function dedupeAlbums(arr: HpoiAlbum[]): HpoiAlbum[] {
 export const IntelPage: React.FC = () => {
   const { message } = App.useApp();
   const siteCacheVersion = useSiteCacheStore((s) => s.version);
-  const [tab, setTab] = useState('intel');
+  const [tab, setTab] = useState(intelTabSelection);
+  const intelViewport = useRef<HTMLDivElement>(null);
+  const albumViewport = useRef<HTMLDivElement>(null);
   const entityView = useHpoiIntelStore((s) => s.entityView);
   const setEntityView = useHpoiIntelStore((s) => s.setEntityView);
 
@@ -988,57 +1035,49 @@ export const IntelPage: React.FC = () => {
   }, [tab, favIds]);
 
   // ---- 情报 ----
-  const [categoryId, setCategoryId] = useState<number>(HPOI_CATEGORY_ID.手办);
-  const [subType, setSubType] = useState<HpoiIntelSubType>('all');
-  const [items, setItems] = useState<HpoiIntel[]>(cacheItems || []);
-  const [cursor, setCursor] = useState<string | undefined>(cacheCursor);
-  const [loading, setLoading] = useState(!cacheItems);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [selected, setSelected] = useState<HpoiIntel | null>(null);
-  const [detail, setDetail] = useState<HpoiDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [categoryId, setCategoryId] = useState(intelFilters.categoryId);
+  const [subType, setSubType] = useState(intelFilters.subType);
+  const feed = useMemo(
+    () => getIntelFeedSession(categoryId, subType, siteCacheVersion),
+    [categoryId, subType, siteCacheVersion],
+  );
+  const { items, cursor, loading, loadingMore } = useSyncExternalStore(feed.subscribe, feed.snapshot);
+  const activeFeed = useRef<typeof feed | null>(null);
+  useLayoutEffect(() => {
+    activeFeed.current = feed;
+    return () => { activeFeed.current = null; };
+  }, [feed]);
 
-  const key = `${categoryId}:${subType}`;
+  const article = useIntelArticleSession((state) => state.article);
+  const selected = article?.item;
+  const detail = article?.detail;
+  const detailLoading = article?.loading ?? false;
+  const detailViewport = useRef<HTMLDivElement>(null);
+  const navStackRef = useRef<IntelView[]>(article?.history ?? []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const page = await fetchIntelFeed({ categoryId, subType });
-      cacheKey = key;
-      cacheItems = page.items;
-      cacheCursor = page.lastTime;
-      setItems(page.items);
-      setCursor(page.lastTime);
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '加载 hpoi 情报失败');
-    } finally {
-      setLoading(false);
+  useLayoutEffect(() => {
+    if (detail && detailViewport.current) {
+      detailViewport.current.scrollTop = intelDetailScrollTop;
     }
-  }, [categoryId, subType, key, message]);
+  }, [detail]);
 
   useEffect(() => {
-    if (cacheItems && cacheKey === key) {
-      setItems(cacheItems);
-      setCursor(cacheCursor);
-      return;
-    }
-    void load();
-  }, []);
-
-  useEffect(() => {
-    if (cacheItems && cacheKey === key) return;
-    void load();
-  }, [key]);
-
-  useEffect(() => {
-    if (siteCacheVersion === 0) return;
-    if (selected) return;
-    void load();
-  }, [siteCacheVersion]);
+    if (selected || tab !== 'intel') return;
+    let active = true;
+    void feed.load().catch((err: unknown) => {
+      if (active) message.error(getErrorMessage(err) || '加载 hpoi 情报失败');
+    });
+    return () => { active = false; };
+  }, [feed, message, selected, tab]);
 
   // 刷新按钮：刷当前列表 + 回溯时间流缓存（不足 30 天则回溯）
   const refreshIntelAll = async () => {
-    await load();
+    try {
+      await feed.load(true);
+    } catch (err: unknown) {
+      if (activeFeed.current === feed) message.error(getErrorMessage(err) || '加载 hpoi 情报失败');
+    }
+    if (activeFeed.current !== feed) return;
     const key = 'hpoi-intel-refresh';
     let started = false;
     try {
@@ -1065,23 +1104,10 @@ export const IntelPage: React.FC = () => {
   };
 
   const loadMore = async () => {
-    if (!cursor || loadingMore) return;
-    setLoadingMore(true);
     try {
-      const page = await fetchIntelFeed({
-        categoryId,
-        subType,
-        lastTime: cursor,
-      });
-      const merged = [...items, ...page.items];
-      cacheItems = merged;
-      cacheCursor = page.lastTime;
-      setItems(merged);
-      setCursor(page.lastTime);
+      await feed.loadMore();
     } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '加载更多失败');
-    } finally {
-      setLoadingMore(false);
+      if (activeFeed.current === feed) message.error(getErrorMessage(err) || '加载更多失败');
     }
   };
 
@@ -1091,16 +1117,25 @@ export const IntelPage: React.FC = () => {
       setAlbumSel(null);
       setEntity(null);
       setRelated(null);
-      setSelected(item);
-      setDetail(null);
-      setDetailLoading(true);
+      intelDetailScrollTop = 0;
+      const entry: IntelArticleSession = {
+        item,
+        detail: null,
+        loading: true,
+        history: navStackRef.current,
+      };
+      useIntelArticleSession.setState({ article: entry });
       try {
-        const d = await fetchHpoiIntelDetail(item.itemId);
-        setDetail(d);
+        const result = await fetchHpoiIntelDetail(item.itemId);
+        if (useIntelArticleSession.getState().article === entry) {
+          useIntelArticleSession.setState({ article: { ...entry, detail: result, loading: false } });
+        }
       } catch (err: unknown) {
-        message.error(getErrorMessage(err) || '加载词条失败');
-      } finally {
-        setDetailLoading(false);
+        if (useIntelArticleSession.getState().article !== entry) return;
+        useIntelArticleSession.setState({ article: { ...entry, loading: false } });
+        if (useRouteStore.getState().route?.id === 'intel') {
+          message.error(getErrorMessage(err) || '加载词条失败');
+        }
       }
     },
     [message],
@@ -1199,7 +1234,6 @@ export const IntelPage: React.FC = () => {
   // 关联文章（moeyo / fig-memo）选择
   const [related, setRelated] = useState<IntelRelated | null>(null);
   // 内部导航栈（返回用）
-  const navStackRef = useRef<IntelView[]>([]);
   const navRef = useRef<{
     pushCurrent: () => void;
     restore: (v: IntelView) => void;
@@ -1232,8 +1266,7 @@ export const IntelPage: React.FC = () => {
     push = true,
   ) => {
     if (push) navRef.current.pushCurrent();
-    setSelected(null);
-    setDetail(null);
+    clearIntelArticle();
     setAlbumSel(null);
     setRelated(null);
     setEntity({ type, id, name });
@@ -1599,8 +1632,7 @@ export const IntelPage: React.FC = () => {
 
   const openAlbum = async (album: HpoiAlbum, push = true) => {
     if (push) navRef.current.pushCurrent();
-    setSelected(null);
-    setDetail(null);
+    clearIntelArticle();
     setEntity(null);
     setRelated(null);
     setAlbumSel(album);
@@ -1634,8 +1666,7 @@ export const IntelPage: React.FC = () => {
     return null;
   };
   const clearViews = () => {
-    setSelected(null);
-    setDetail(null);
+    clearIntelArticle();
     setAlbumSel(null);
     setEntity(null);
     setRelated(null);
@@ -1666,8 +1697,7 @@ export const IntelPage: React.FC = () => {
       return;
     }
     pushCurrent();
-    setSelected(null);
-    setDetail(null);
+    clearIntelArticle();
     setAlbumSel(null);
     setEntity(null);
     setRelated(r);
@@ -1706,6 +1736,9 @@ export const IntelPage: React.FC = () => {
     const itemId = Number(pendingArticle.postId);
     if (!itemId) return;
     useRouteStore.getState().clearPendingArticle();
+    const open = useIntelArticleSession.getState().article;
+    if (open?.item.itemId === itemId && (open.detail || open.loading)) return;
+    intelTabSelection = 'intel';
     setTab('intel');
     const found = items.find((x) => x.itemId === itemId);
     void openItem(
@@ -1743,7 +1776,16 @@ export const IntelPage: React.FC = () => {
             在浏览器打开
           </Button>
         </div>
-        <div className="grow overflow-y-auto pb-8">
+        <div
+          ref={detailViewport}
+          data-guide="hpoi-detail-scroll"
+          className="grow min-h-0 overflow-y-auto pb-8"
+          onScroll={(event) => {
+            if (detail && useIntelArticleSession.getState().article === article) {
+              intelDetailScrollTop = event.currentTarget.scrollTop;
+            }
+          }}
+        >
           {detailLoading ? (
             <div className="flex justify-center py-16">
               <Spin />
@@ -1890,6 +1932,7 @@ export const IntelPage: React.FC = () => {
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2">
                     {albumExh.list.map((url) => (
                       <HpoiImg
+                        eager
                         key={url}
                         src={url}
                         className="aspect-square w-full rounded-md object-cover"
@@ -1928,6 +1971,7 @@ export const IntelPage: React.FC = () => {
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2">
                     {pics.map((url) => (
                       <HpoiImg
+                        eager
                         key={url}
                         src={url}
                         className="aspect-square w-full rounded-md object-cover"
@@ -2273,13 +2317,14 @@ export const IntelPage: React.FC = () => {
   // ---------------- 列表视图（情报 / 相册） ----------------
   const intelTab = (
     <div
-      className="grow overflow-y-auto pb-6"
+      ref={intelViewport}
+      className="grow min-h-0 overflow-y-auto pb-6"
       onScroll={(e) => {
         if (cursor && !loadingMore && isNearBottom(e.currentTarget))
           void loadMore();
       }}
     >
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="flex justify-center py-16">
           <Spin />
         </div>
@@ -2287,10 +2332,17 @@ export const IntelPage: React.FC = () => {
         <Empty description="暂无情报" />
       ) : (
         <>
-          <ul className="space-y-2" data-guide="hpoi-intel-list">
-            {items.map((it) => (
+          <WindowedGrid
+            items={items}
+            viewport={intelViewport}
+            scrollKey={`hpoi-intel:${categoryId}:${subType}`}
+            className="grid grid-cols-1 gap-2 auto-rows-[5.25rem]"
+            dataGuide="hpoi-intel-list"
+            samplePage="intel"
+            itemKey={intelItemKey}
+            renderItem={(it, index) => (
               <li
-                key={it.itemId}
+                key={`${intelItemKey(it)}:${index}`}
                 data-guide="hpoi-intel-item"
                 className="flex items-center gap-3 bg-app-surface rounded-md border-[1px] p-3 cursor-pointer hover:shadow-sm"
                 onClick={() => openItem(it)}
@@ -2317,8 +2369,8 @@ export const IntelPage: React.FC = () => {
                 </div>
                 <Tag>{it.categoryName || '手办'}</Tag>
               </li>
-            ))}
-          </ul>
+            )}
+          />
           {cursor && (
             <div className="flex justify-center py-4">
               {loadingMore && <Spin size="small" />}
@@ -2331,7 +2383,8 @@ export const IntelPage: React.FC = () => {
 
   const albumTab = (
     <div
-      className="grow overflow-y-auto pb-6"
+      ref={albumViewport}
+      className="grow min-h-0 overflow-y-auto pb-6"
       onScroll={(e) => {
         if (albumHasMore && !albumLoading && isNearBottom(e.currentTarget))
           void loadAlbums(false);
@@ -2377,11 +2430,15 @@ export const IntelPage: React.FC = () => {
         <Empty description="暂无相册" />
       ) : (
         <>
-          <ul
-            data-guide="hpoi-album-grid"
-            className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3"
-          >
-            {albums.map((a) => (
+          <WindowedGrid
+            items={albums}
+            viewport={albumViewport}
+            scrollKey={`hpoi-album:${albumCategory}`}
+            className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3 auto-rows-[210px]"
+            dataGuide="hpoi-album-grid"
+            squareCaption={64}
+            itemKey={albumItemKey}
+            renderItem={(a) => (
               <li
                 key={a.itemId}
                 data-guide="hpoi-album-card"
@@ -2412,8 +2469,8 @@ export const IntelPage: React.FC = () => {
                   </p>
                 </div>
               </li>
-            ))}
-          </ul>
+            )}
+          />
           {albumHasMore && (
             <div className="flex justify-center py-4">
               {albumLoading && <Spin size="small" />}
@@ -2658,7 +2715,10 @@ export const IntelPage: React.FC = () => {
           >
             <Segmented
               value={tab}
-              onChange={(v) => setTab(v as string)}
+              onChange={(v) => {
+                intelTabSelection = v as string;
+                setTab(intelTabSelection);
+              }}
               options={[
                 { label: '情报', value: 'intel' },
                 { label: '相册', value: 'album' },
@@ -2673,13 +2733,19 @@ export const IntelPage: React.FC = () => {
                 <Select
                   value={categoryId}
                   options={CATEGORY_OPTIONS}
-                  onChange={setCategoryId}
+                  onChange={(value) => {
+                    intelFilters.categoryId = value;
+                    setCategoryId(value);
+                  }}
                   style={{ width: 140 }}
                 />
                 <Segmented
                   value={subType}
                   options={SUB_OPTIONS}
-                  onChange={(v) => setSubType(v as HpoiIntelSubType)}
+                  onChange={(value) => {
+                    intelFilters.subType = value as HpoiIntelSubType;
+                    setSubType(intelFilters.subType);
+                  }}
                 />
                 <Button
                   icon={<ReloadOutlined />}

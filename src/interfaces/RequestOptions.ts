@@ -1,10 +1,13 @@
 export interface RequestOptions {
+  signal?: AbortSignal;
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
   url: string;
   query?: Record<string, any>;
   headers?: Record<string, string>;
   body?: any;
-  responseType: 'json' | 'text' | 'binary';
+  responseType: 'json' | 'text' | 'binary' | 'image';
+  /** 固定图片缓存键对应的代理路线，避免排队时配置变化。 */
+  imageProxy?: { enabled: boolean; url: string };
   /**
    * 绕过代理直连（用于无需代理且直连更快的站点，如 pawchive）。
    * 默认 false（走系统/自定义代理，X 需要代理）。

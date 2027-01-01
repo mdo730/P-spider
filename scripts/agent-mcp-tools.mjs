@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { appGuideTopics, getAppGuide } from './agent-mcp-guide.mjs';
 
-export const mcpRuntimeVersion = '1.3.0';
+export const mcpRuntimeVersion = '1.5.0';
 const maxRecordBytes = 128 * 1024;
 const taskId = { type: 'string', pattern: '^[A-Za-z0-9_-]{21}$' };
 const slug = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' };
@@ -97,6 +97,18 @@ const liveTools = [
     libraryPage,
   ),
   tool(
+    'plan_library_file_duplicates',
+    'Read-only preview of byte-identical media in each folder under an exact author folder in a configured library root. Start with rootId and folderName, optionally one exact postFolder. Page with planId and offset. Files with download history are protected. Use the returned groupIds; the scan never changes user files.',
+    { ...folderTarget, postFolder: text(255), planId: taskId, offset: libraryPage.offset, limit: liveLimit },
+  ),
+  tool(
+    'recycle_library_duplicate_files',
+    'Recycle reviewed byte-identical media copies from an unexpired preview, only after the user has seen the file plan and asked to proceed. Requires an in-app confirmation. Submit up to 5 group IDs from one plan. If a single group needs a choice, pass the exact user-chosen keepName. Linked files are protected and all paths and hashes are checked again. Use get_action_status to verify.',
+    { planId: taskId, groupIds: { type: 'array', minItems: 1, maxItems: 5, items: { type: 'integer', minimum: 1, maximum: 10000 } }, keepName: text(255) },
+    ['planId', 'groupIds'],
+    false,
+  ),
+  tool(
     'plan_library_author_merge',
     'Read-only merge plan for two exact first-level author folders. Auto mode may probe recorded X handles using P-Spider and can select either directory as the survivor. Migration mode requires shared account evidence and a current download destination. If the result is needs_user_choice, present its evidence and let the user decide. Manual mode accepts the user-chosen source and target, and always requires in-app confirmation.',
     {
@@ -170,6 +182,14 @@ const liveTools = [
       },
       limit: liveLimit,
     },
+  ),
+  tool(
+    'diagnose_pawchive_download',
+    'Read a Pawchive task’s HTTP error, cooldown and aria2 proxy sync. When the user requests a live test, probe: true makes one bounded original-file request without saving a file or retrying the task. An HTTP 429 can update download cooldown.',
+    { id: recordId, probe: { type: 'boolean' } },
+    ['id'],
+    false,
+    true,
   ),
   tool(
     'open_page',
@@ -312,6 +332,7 @@ function matches(value, schema) {
   if (schema.type === 'array') {
     return (
       Array.isArray(value) &&
+      value.length >= (schema.minItems ?? 0) &&
       value.length <= schema.maxItems &&
       value.every((entry) => matches(entry, schema.items))
     );
@@ -455,6 +476,11 @@ async function runLiveTool(directory, name, args) {
       'Keep P-Spider open and enable live access in Settings → General → Agent. The app and MCP server must use the same inbox.',
     );
   }
+  if (['plan_library_file_duplicates', 'recycle_library_duplicate_files'].includes(name) &&
+      (session.liveActionProtocol ?? 1) < 4)
+    throw new TaskError('File duplicate tools require an updated P-Spider desktop app.');
+  if (name === 'diagnose_pawchive_download' && (session.liveActionProtocol ?? 1) < 3)
+    throw new TaskError('This tool requires an updated P-Spider desktop app.');
   if (name === 'get_library_download_route' && (session.liveActionProtocol ?? 1) < 2)
     throw new TaskError('This tool requires an updated P-Spider desktop app. Launch the updated app with the same inbox.');
   const readResult = async (id) => {

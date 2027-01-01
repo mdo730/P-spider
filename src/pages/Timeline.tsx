@@ -17,6 +17,7 @@ import {
 } from 'antd';
 import {
   ArrowUpOutlined,
+  BellOutlined,
   CalendarOutlined,
   CopyOutlined,
   DownOutlined,
@@ -400,7 +401,7 @@ const sampleRecord = (
   displayName,
 });
 
-/** 空时间流 / 播放时间流引导时展示的示例推文（帮助新用户看懂界面） */
+/** 用户打开示例或播放时间流引导时展示的内容。 */
 const SAMPLE_TIMELINE_GROUPS: TimelineGroup[] = [
   {
     postId: 'sample-1',
@@ -497,6 +498,90 @@ let scrollTopCache = 0;
 
 import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
 
+function TimelineStart({
+  rangeDays,
+  refreshing,
+  onRefresh,
+  onShowSamples,
+}: {
+  rangeDays: number;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onShowSamples: () => void;
+}) {
+  const hasSubscriptions = useSubscriptionStore(
+    (state) => state.subscriptions.length > 0,
+  );
+  const hidden = useSettingsStore((state) => state.sidebar?.hidden);
+  const openPage = (id: string) => {
+    if (id === 'subscription') {
+      useRouteStore.getState().openPanel('subscription');
+      return;
+    }
+    const route = ROUTES.find((entry) => entry.id === id);
+    if (route) useRouteStore.getState().setRoute(route);
+  };
+
+  if (hasSubscriptions) {
+    return (
+      <Empty description={`近 ${rangeDays} 天暂无动态`}>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button type="primary" loading={refreshing} onClick={onRefresh}>
+            检查更新
+          </Button>
+          <Button onClick={() => openPage('subscription')}>查看订阅状态</Button>
+        </div>
+      </Empty>
+    );
+  }
+
+  const sites = [
+    { key: 'home', label: 'X' },
+    { key: 'archiver', label: 'Pawchive' },
+    { key: 'pixiv', label: 'pixiv' },
+  ].filter(({ key }) => !hidden?.includes(key));
+  return (
+    <Empty
+      image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description={
+        <div className="mx-auto max-w-lg space-y-2">
+          <p className="text-base font-semibold text-app-text-1">
+            查找、追更和收藏作品
+          </p>
+          <p className="text-sm text-app-text-4">
+            访问 X 或 pixiv
+            的作者作品时需要登录。在作者页选择订阅，更新就会显示在这里。
+          </p>
+          {!hidden?.includes('library') && (
+            <p className="text-sm text-app-text-4">
+              也可以直接打开本地库，整理电脑里的作品。
+            </p>
+          )}
+        </div>
+      }
+    >
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {sites.length > 0 && (
+          <Dropdown
+            menu={{ items: sites, onClick: ({ key }) => openPage(key) }}
+            trigger={['click']}
+          >
+            <Button type="primary" icon={<DownOutlined />}>
+              去探索
+            </Button>
+          </Dropdown>
+        )}
+        {!hidden?.includes('library') && (
+          <Button onClick={() => openPage('library')}>打开本地库</Button>
+        )}
+        <Button type="link" onClick={onShowSamples}>
+          看时间流示例
+        </Button>
+      </div>
+    </Empty>
+  );
+}
+
 export const TimelinePage: React.FC = () => {
   const { message } = App.useApp();
   const [groups, setGroups] = useState<TimelineGroup[]>(groupsCache || []);
@@ -521,9 +606,16 @@ export const TimelinePage: React.FC = () => {
   const figmemoEnabled = useFigmemoStore((s) => s.featureEnabled);
   const moeyoEnabled = useMoeyoStore((s) => s.featureEnabled);
   const intelEnabled = useHpoiIntelStore((s) => s.featureEnabled);
-  // 时间流引导播放时临时显示示例推文；平时只有真实时间流为空（新用户）时才显示
-  const timelineGuideActive = useRealGuideStore((s) => s.tour?.id === 'timeline');
-  const showSamples = !loading && (groups.length === 0 || timelineGuideActive);
+  const [previewSamples, setPreviewSamples] = useState(false);
+  const timelineGuideActive = useRealGuideStore(
+    (s) => s.tour?.id === 'timeline',
+  );
+  const showSamples =
+    !loading &&
+    (timelineGuideActive || (previewSamples && groups.length === 0));
+  useEffect(() => {
+    if (groups.length > 0) setPreviewSamples(false);
+  }, [groups.length]);
   useAgentSnapshotContext('timeline', 'timeline', {
     loading,
     refreshing,
@@ -696,7 +788,7 @@ export const TimelinePage: React.FC = () => {
       groupsCache = merged;
       visibleCountCache = Math.min(
         Math.max(visibleCountCache, PAGE_SIZE),
-        merged.length,
+        Math.max(PAGE_SIZE, merged.length),
       );
       setGroups(merged);
       setVisibleCount(visibleCountCache);
@@ -749,7 +841,7 @@ export const TimelinePage: React.FC = () => {
       groupsCache = merged;
       visibleCountCache = Math.min(
         Math.max(visibleCount, PAGE_SIZE),
-        merged.length,
+        Math.max(PAGE_SIZE, merged.length),
       );
       setGroups(merged);
       setVisibleCount(visibleCountCache);
@@ -938,7 +1030,7 @@ export const TimelinePage: React.FC = () => {
 
   return (
     <div ref={rootRef}>
-      <PageHeader />
+      <PageHeader title="动态" />
       <section className="space-y-4">
         {loading ? (
           <div className="flex justify-center py-20">
@@ -946,13 +1038,23 @@ export const TimelinePage: React.FC = () => {
           </div>
         ) : visibleGroups.length === 0 ? (
           <div data-guide="timeline-overview">
-            <Empty
-              description={
-                sourceGroups.length > 0
-                  ? '没有命中筛选的内容'
-                  : `近 ${rangeDays} 天还没有内容，订阅刷新 / 新记事会显示在这里`
-              }
-            />
+            {sourceGroups.length > 0 ? (
+              <Empty description="没有命中筛选的内容">
+                <Button onClick={() => setFilterTags(new Set())}>
+                  清除筛选
+                </Button>
+              </Empty>
+            ) : (
+              <TimelineStart
+                rangeDays={rangeDays}
+                refreshing={refreshing}
+                onRefresh={refresh}
+                onShowSamples={() => {
+                  setFilterTags(new Set());
+                  setPreviewSamples(true);
+                }}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -960,7 +1062,9 @@ export const TimelinePage: React.FC = () => {
               className="text-sm text-app-text-5"
               data-guide="timeline-overview"
             >
-              近 {rangeDays} 天共 {displayedGroups.length} 条
+              {showSamples && groups.length === 0
+                ? '时间流示例'
+                : `近 ${rangeDays} 天共 ${displayedGroups.length} 条`}
               {filterTags.size > 0 && `（筛自 ${sourceGroups.length} 条）`}
             </p>
             {showSamples && (
@@ -968,9 +1072,23 @@ export const TimelinePage: React.FC = () => {
                 data-guide="timeline-samples"
                 className="rounded-md border border-dashed border-app-border-2 bg-app-surface-2 px-3 py-2 text-xs leading-relaxed text-app-text-5"
               >
-                {groups.length === 0
-                  ? '当前还没有真实内容，先显示 3 条示例推文帮你了解时间流；订阅刷新出现真实内容后示例会自动隐藏。'
-                  : '当前正在播放时间流引导，临时显示 3 条示例推文；退出引导后示例会自动隐藏。'}
+                {timelineGuideActive ? (
+                  <span>引导正在展示示例内容，退出引导后隐藏。</span>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>这些示例展示订阅更新在时间流中的样子。</span>
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => {
+                        setPreviewSamples(false);
+                        setFilterTags(new Set());
+                      }}
+                    >
+                      关闭示例
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
             <ul className="space-y-4">
@@ -998,7 +1116,7 @@ export const TimelinePage: React.FC = () => {
         )}
       </section>
 
-      {/* 右下角圆形按钮：日期定位 / 刷新 / 标签筛选 / 回到顶部 */}
+      {/* 右下角工具栏 */}
       <div className="fixed right-6 bottom-6 z-50 flex flex-col items-end gap-3">
         {checkProgress?.running && (
           <div className="flex items-center gap-2 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
@@ -1030,6 +1148,17 @@ export const TimelinePage: React.FC = () => {
           rangeDays={rangeDays}
           onJump={jumpToDate}
         />
+        <button
+          id="timeline-subscriptions-button"
+          data-guide="timeline-subscriptions"
+          type="button"
+          title="订阅管理"
+          aria-label="订阅管理"
+          onClick={() => useRouteStore.getState().openPanel('subscription')}
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ant-color-primary"
+        >
+          <BellOutlined className="text-lg" aria-hidden />
+        </button>
         <button
           type="button"
           title="刷新"

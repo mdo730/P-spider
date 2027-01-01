@@ -5,4 +5,5 @@ export interface Route {
   name: string;
   icon: ReactElement;
   element: ReactElement;
+  preload?: () => Promise<unknown>;
 }

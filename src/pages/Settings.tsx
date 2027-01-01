@@ -78,6 +78,8 @@ import {
   applyImport,
   exportAllData,
   pickAndPreviewImport,
+  previewImportUndo,
+  requestImportUndo,
 } from '../services/full-sync';
 import {
   buildPixivLoginUrl,
@@ -101,35 +103,8 @@ import {
 import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import { SIDEBAR_HIDEABLE_IDS, applySidebarOrder } from '../constants/routes';
-
-/** 设置页分组（左栏二级导航） */
-const SETTINGS_GROUPS = [
-  { key: 'general', label: '常规' },
-  { key: 'download', label: '下载' },
-  { key: 'sites', label: '站点' },
-  { key: 'tools', label: '工具与数据' },
-];
-/** 区块 name → 分组 */
-const SECTION_GROUP: Record<string, string> = {
-  app: 'general',
-  'agent-snapshot': 'general',
-  proxy: 'general',
-  sidebar: 'general',
-  timeline: 'general',
-  download: 'download',
-  split: 'download',
-  pixiv: 'sites',
-  parukamun: 'sites',
-  moeyo: 'sites',
-  hpoi: 'sites',
-  library: 'tools',
-  launcher: 'tools',
-  imageSearch: 'tools',
-  dataBackup: 'tools',
-  storage: 'tools',
-  vision: 'tools',
-};
-const groupOf = (name: string) => SECTION_GROUP[name] ?? 'general';
+import { SETTINGS_GROUPS } from '../content/settings-search';
+import { SettingsSearch } from '../components/settings/SettingsSearch';
 
 function formatMB(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 MB';
@@ -138,6 +113,7 @@ function formatMB(bytes: number): string {
 
 export const Settings: React.FC = () => {
   const { message, modal } = App.useApp();
+  const content = React.useRef<HTMLDivElement>(null);
   const settingsTab = useSettingsUiStore((s) => s.tab);
   const setSettingsTab = useSettingsUiStore((s) => s.setTab);
   const agentDirectory = useSettingsStore((s) => s.agentSnapshot?.directory);
@@ -166,6 +142,14 @@ export const Settings: React.FC = () => {
   useAgentSnapshotContext('settings', 'settings', { tab: settingsTab, proxyCheck });
   const { exportSubscriptions, importSubscriptions } = useSubscriptionStore();
   const [backupBusy, setBackupBusy] = useState(false);
+  const [migrationNotice, setMigrationNotice] = useState('');
+  useEffect(() => {
+    if (settingsTab === 'tools') {
+      invoke<string | null>('import_startup_notice')
+        .then((notice) => setMigrationNotice(notice ?? ''))
+        .catch(() => undefined);
+    }
+  }, [settingsTab]);
   const [rebuildingTags, setRebuildingTags] = useState(false);
   const [cacheStats, setCacheStats] = useState<LibraryFolderStats | null>(null);
   const trace = useLibraryTraceStore();
@@ -437,7 +421,7 @@ export const Settings: React.FC = () => {
     try {
       await invoke('set_image_search_explorer_menu', { enabled: checked });
       message.success(
-        checked ? '已添加到资源管理器右键' : '已从资源管理器右键移除',
+        '偏好已保存。导航测试版不会修改 Windows 右键菜单。',
       );
     } catch (err: unknown) {
       message.error(getErrorMessage(err) || '设置失败');
@@ -819,13 +803,74 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const onUndoImport = async () => {
+    setBackupBusy(true);
+    try {
+      const plan = await previewImportUndo();
+      if (!plan) {
+        message.info('暂无可撤销的导入记录');
+        return;
+      }
+      const blocked = plan.conflicts.length > 0;
+      const content = (
+        <div className="space-y-2 text-sm" data-guide="settings-undo-preview">
+          <p>{dayjs(plan.stamp).format('YYYY-MM-DD HH:mm')} 导入</p>
+          {blocked ? (
+            <>
+              <p>为保留本机的新内容，已停止撤销。请核对以下项目。</p>
+              <ul className="max-h-44 overflow-auto rounded bg-app-surface-2 p-2 text-xs">
+                {plan.conflicts.map((reason) => <li key={reason}>{reason}</li>)}
+              </ul>
+            </>
+          ) : (
+            <>
+              <p>重启时将恢复 {plan.restore.length} 个原文件，移除 {plan.remove.length} 个新增文件，撤回 {plan.mappings} 条本地库映射。</p>
+              {!!(plan.restore.length || plan.remove.length) && (
+                <ul className="max-h-36 overflow-auto rounded bg-app-surface-2 p-2 text-xs">
+                  {plan.restore.map((name) => <li key={name}>恢复 {name}</li>)}
+                  {plan.remove.map((name) => <li key={name}>移除 {name}</li>)}
+                </ul>
+              )}
+              <p>不会改动图片和视频。重启会中断正在进行的任务，请先等待下载完成。</p>
+            </>
+          )}
+        </div>
+      );
+      if (blocked) {
+        modal.warning({ title: '无法撤销上次导入', content, okText: '知道了', width: 520 });
+        return;
+      }
+      modal.confirm({
+        title: '撤销上次导入？',
+        width: 520,
+        content,
+        okText: '撤销并重启',
+        cancelText: '取消',
+        onOk: async () => {
+          try {
+            await requestImportUndo(plan.batch);
+          } catch (err) {
+            message.error(getErrorMessage(err) || '撤销失败，请重新预览');
+            return;
+          }
+          setMigrationNotice('已安排撤销，下次启动时生效。');
+          await invoke('relaunch_app').catch(() => message.warning('请手动退出并重新启动客户端以完成撤销。'));
+        },
+      });
+    } catch (err) {
+      message.error(getErrorMessage(err) || '无法读取撤销记录');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const onImportAllData = async () => {
     setBackupBusy(true);
     try {
       const picked = await pickAndPreviewImport();
       if (!picked) return;
       const { src, preview } = picked;
-      const changed = preview.files.filter((f) => f.changed && f.added > 0);
+      const changed = preview.files.filter((f) => f.changed);
       modal.confirm({
         title: '确认导入（增量）',
         width: 560,
@@ -850,16 +895,24 @@ export const Settings: React.FC = () => {
               <br />
               本机路径：{preview.newRoot || '(未设置)'}
             </p>
-            <p className="text-xs text-app-text-5">
-              导入不会删除本机数据；完成后需要重启（history.db 会重建）。
-            </p>
+            {!!preview.skippedLocalOnly.length && (
+              <p>已跳过{preview.skippedLocalOnly.join('、')}。将保留本机登录和权限。</p>
+            )}
+            <p className="text-xs text-app-text-5">导入后需重启。仅最近一次有变化的导入可以撤销。</p>
           </div>
         ),
         okText: '开始导入',
+        okButtonProps: { disabled: !changed.length },
         cancelText: '取消',
         onOk: async () => {
-          const r = await applyImport(src);
-          message.success(`导入完成，新增 ${r.totalAdded} 条`);
+          try {
+            const r = await applyImport(src);
+            setMigrationNotice('');
+            message.success('导入完成，新增 ' + r.totalAdded + ' 条');
+          } catch (err) {
+            message.error(getErrorMessage(err) || '导入失败，请重新预览');
+            return;
+          }
           modal.confirm({
             title: '导入完成，需重启生效',
             content: '数据已合并，是否立即重启以重建索引？',
@@ -898,14 +951,19 @@ export const Settings: React.FC = () => {
     <>
       <PageHeader />
       <div className="flex items-start gap-6">
-        <aside className="sticky top-4 w-36 shrink-0">
+        <aside className="sticky top-4 z-10 w-36 shrink-0">
+          <SettingsSearch content={content} />
           <ul className="space-y-1">
             {SETTINGS_GROUPS.map((g) => (
               <li key={g.key}>
                 <button
                   type="button"
                   data-guide={`settings-tab-${g.key}`}
-                  onClick={() => setSettingsTab(g.key)}
+                  aria-current={settingsTab === g.key ? 'true' : undefined}
+                  onClick={() => {
+                    setSettingsTab(g.key);
+                    content.current?.closest('main')?.scrollTo(0, 0);
+                  }}
                   className={clsx(
                     'w-full rounded-md px-3 py-2 text-left text-sm transition-colors',
                     settingsTab === g.key
@@ -919,10 +977,9 @@ export const Settings: React.FC = () => {
             ))}
           </ul>
         </aside>
-        <div className="min-w-0 flex-1">
-          <SettingsTabContext.Provider value={{ active: settingsTab, groupOf }}>
+        <div ref={content} className="min-w-0 flex-1">
+          <SettingsTabContext.Provider value={settingsTab}>
             <Section
-              title="下载"
               name="download"
               titleIcon={<DownloadOutlined />}
             >
@@ -1030,7 +1087,7 @@ export const Settings: React.FC = () => {
                 <Switch />
               </Item>
             </Section>
-            <Section title="侧栏" name="sidebar" titleIcon={<MenuOutlined />}>
+            <Section name="sidebar" titleIcon={<MenuOutlined />}>
               <div
                 data-guide="settings-sidebar"
                 className="flex flex-wrap items-center gap-4"
@@ -1049,7 +1106,6 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section
-              title="启动器"
               name="launcher"
               titleIcon={<AppstoreOutlined />}
             >
@@ -1065,7 +1121,7 @@ export const Settings: React.FC = () => {
                 <span className="text-sm text-app-text-5">
                   {launcher.featureEnabled
                     ? `已添加 ${launcher.entries.length} 个启动项`
-                    : '默认关闭，开启后侧栏显示「启动器」'}
+                    : '默认关闭，开启后可从「更多功能」进入启动器'}
                 </span>
               </div>
               <p className="mt-2 text-sm text-app-text-5">
@@ -1074,7 +1130,6 @@ export const Settings: React.FC = () => {
               </p>
             </Section>
             <Section
-              title="订阅与数据"
               name="dataBackup"
               titleIcon={<FolderOutlined />}
             >
@@ -1082,27 +1137,23 @@ export const Settings: React.FC = () => {
                 data-guide="settings-backup"
                 className="flex flex-wrap items-center gap-2"
               >
-                <Button type="primary" onClick={onExport}>
-                  导出订阅
-                </Button>
-                <Button onClick={onImport}>导入订阅</Button>
-                <Button loading={backupBusy} onClick={onExportBackup}>
-                  导出用户数据
-                </Button>
-                <Button loading={backupBusy} onClick={onImportBackup}>
-                  导入用户数据
-                </Button>
+                <div data-setting="subscriptions" className="flex flex-wrap gap-2">
+                  <Button type="primary" onClick={onExport}>导出订阅</Button>
+                  <Button onClick={onImport}>导入订阅</Button>
+                </div>
+                <div data-setting="backup-zip" className="flex flex-wrap gap-2">
+                  <Button loading={backupBusy} onClick={onExportBackup}>导出用户数据</Button>
+                  <Button loading={backupBusy} onClick={onImportBackup}>导入用户数据</Button>
+                </div>
               </div>
               <p className="text-sm text-app-text-5 mt-2">
                 订阅导出为 JSON（导入为追加，已存在自动跳过）；用户数据导出为
-                zip（设置 / 订阅 / 标签 / 收藏 /
-                转贴等，不含下载历史与站点缓存）， 导入后
+                ZIP，包含常用偏好、订阅、标签、收藏和转贴。登录信息、代理和智能体授权保留在本机。恢复会覆盖对应的数据文件，导入后
                 <span className="text-app-text-4">需重启应用生效</span>
                 （原文件保留为 *.pre-import 备份）。
               </p>
             </Section>
             <Section
-              title="全量迁移（换电脑）"
               name="fullSync"
               titleIcon={<FolderOutlined />}
             >
@@ -1116,17 +1167,19 @@ export const Settings: React.FC = () => {
                 <Button loading={backupBusy} onClick={onImportAllData}>
                   导入数据（增量）
                 </Button>
+                <div data-setting="undo-import">
+                  <Button data-guide="settings-undo-import" disabled={backupBusy} onClick={onUndoImport}>撤销上次导入</Button>
+                </div>
               </div>
+              {migrationNotice && <p role="status" className="mt-2 text-sm text-app-text-4">{migrationNotice}</p>}
               <p className="text-sm text-app-text-5 mt-2">
-                导出包含下载历史 / 溯源 / 视觉标签 / 库分类与封面 / 订阅 /
-                启动器等，
-                <span className="text-app-text-4">不含 Cookie 和日志</span>
-                。导入只做并集，冲突以本机为准，可重复执行；路径会自动从旧目录映射到当前的下载目录。
+                迁移下载历史、标签、收藏、订阅和常用偏好。冲突以本机为准，记录会映射到本机下载目录。图片和视频请单独复制。
               </p>
               <p className="text-sm text-app-text-5 mt-1">
-                导入后
-                <span className="text-app-text-4">需重启应用</span>
-                （history.db 会重建），原文件保留为 *.bak-import-* 备份。
+                登录、代理、密钥和智能体权限留在本机。新设备需重新登录。旧版数据包可能含敏感信息，请勿分享。
+              </p>
+              <p className="text-sm text-app-text-5 mt-1">
+                导入后需重启。仅可撤销最近一次有变化的导入。若相关文件已有改动，将保留当前数据。原件备份为 *.bak-import-*。
               </p>
             </Section>
             <Modal
@@ -1137,10 +1190,8 @@ export const Settings: React.FC = () => {
               destroyOnClose
             >
               <p className="text-sm text-app-text-5 mb-3">
-                用箭头调整页面顺序；开关控制显示/隐藏。可隐藏：X主页 / Pawchive
-                / 本地库 / 启动器 / 统计 / fig-memo / moeyo /
-                pixiv；其余页面（时间流 / 订阅 / 下载管理 / 设置 /
-                关于）常显，不可隐藏。
+                用箭头调整探索、资讯和更多功能内的页面顺序，开关控制页面是否显示。
+                订阅管理从动态右下角进入，也可固定到侧栏。下载队列从窗口底栏打开。
               </p>
               <ul data-guide="settings-sidebar-modal" className="space-y-1">
                 {orderedRoutes.map((r, i) => {
@@ -1179,12 +1230,11 @@ export const Settings: React.FC = () => {
               </ul>
             </Modal>
             <Section
-              title="本地库"
               name="library"
               titleIcon={<FolderOutlined />}
             >
               <div data-guide="settings-library">
-              <div className="flex items-center flex-wrap gap-3">
+              <div data-setting="thumbnails" className="flex items-center flex-wrap gap-3">
                 <Button
                   danger
                   onClick={async () => {
@@ -1224,7 +1274,7 @@ export const Settings: React.FC = () => {
                 thumb-cache）。可一键为现有图片预生成，之后浏览不再有初次载入卡顿；清除后下次浏览会重新生成，不影响原始文件。
               </p>
               <div className="mt-4 pt-4 border-t-[1px] border-app-border-1">
-                <div className="flex items-center gap-3">
+                <div data-setting="trace" className="flex items-center gap-3">
                   <Button
                     type="primary"
                     loading={trace.running}
@@ -1238,7 +1288,7 @@ export const Settings: React.FC = () => {
                     {traceStatusText}
                   </span>
                 </div>
-                <div className="mt-3 flex items-center gap-3">
+                <div data-setting="rename" className="mt-3 flex items-center gap-3">
                   <Button
                     type="primary"
                     loading={archiverRename.running}
@@ -1256,7 +1306,7 @@ export const Settings: React.FC = () => {
                     {archiverRenameStatusText}
                   </span>
                 </div>
-                <div className="mt-3 flex items-center gap-3">
+                <div data-setting="covers" className="mt-3 flex items-center gap-3">
                   <Button
                     loading={videoCover.running}
                     onClick={() =>
@@ -1281,7 +1331,6 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section
-              title="图片切割"
               name="split"
               titleIcon={<ScissorOutlined />}
             >
@@ -1328,7 +1377,6 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section
-              title="时间流"
               name="timeline"
               titleIcon={<ClockCircleOutlined />}
             >
@@ -1380,7 +1428,6 @@ export const Settings: React.FC = () => {
               </div>
             </Section>
             <Section
-              title="以图搜图"
               name="imageSearch"
               titleIcon={<SearchOutlined />}
             >
@@ -1404,14 +1451,12 @@ export const Settings: React.FC = () => {
                     去除右键菜单
                   </Button>
                   <span className="text-sm text-app-text-5">
-                    在资源管理器里右键图片文件，添加「用 P-Spider
-                    以图搜图」（Win11
-                    在「显示更多选项」里）；点「去除」后今后启动**不再自动注册**，需手动再开
+                    导航测试版只保存偏好，不会添加或移除 Windows 右键菜单。
                   </span>
                 </div>
               </div>
             </Section>
-            <Section title="代理" name="proxy" titleIcon={<GlobalOutlined />}>
+            <Section name="proxy" titleIcon={<GlobalOutlined />}>
               <div data-guide="settings-proxy">
                 <div className="mb-2 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
                   <label className="flex items-center gap-2">
@@ -1552,7 +1597,7 @@ export const Settings: React.FC = () => {
                     </>
                   )}
                 </div>
-                <div className="mb-2 flex items-center gap-2">
+                <div data-setting="clash-url" className="mb-2 flex items-center gap-2">
                   <span className="shrink-0 text-sm text-app-text-4">
                     订阅链接
                   </span>
@@ -1564,7 +1609,7 @@ export const Settings: React.FC = () => {
                     onBlur={onSubBlur}
                   />
                 </div>
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+                <div data-setting="clash-options" className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
                   <label
                     className="flex items-center gap-2"
                     title="启用后应用自带 mihomo 核心，用上面的 Clash 订阅节点代理所有请求（会临时覆盖上面的系统/手动代理，关闭时自动还原）"
@@ -1603,7 +1648,7 @@ export const Settings: React.FC = () => {
                   </span>
                 </div>
                 {clashRunning && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <div data-setting="nodes" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                     <span className="shrink-0 text-app-text-4">节点</span>
                     <Select
                       size="small"
@@ -1687,7 +1732,7 @@ export const Settings: React.FC = () => {
                 </div>
               </div>
             </Section>
-            <Section title="应用" name="app">
+            <Section name="app">
               <div
                 className="mb-3 flex flex-wrap items-center gap-2 text-sm"
                 data-guide="settings-theme"
@@ -1737,10 +1782,11 @@ export const Settings: React.FC = () => {
               </div>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
                 <label
+                  data-setting="startup"
                   className="flex items-center gap-2"
-                  title="开机自动启动，方便订阅自动检查"
+                  title="导航测试版只保存偏好，不改动 Windows 启动项"
                 >
-                  <span>开机自启动</span>
+                  <span>开机自启动（测试版仅保存偏好）</span>
                   <Switch
                     size="small"
                     checked={appCfg.autoStart}
@@ -1753,6 +1799,7 @@ export const Settings: React.FC = () => {
                   />
                 </label>
                 <label
+                  data-setting="remember"
                   className="flex items-center gap-2"
                   title="开启：按「关闭窗口时」直接执行不再询问；关闭：每次点 X 都弹询问框"
                 >
@@ -1764,6 +1811,7 @@ export const Settings: React.FC = () => {
                   />
                 </label>
                 <label
+                  data-setting="logs"
                   className="flex items-center gap-2"
                   title="日志体积可能较大，出问题时再开；开启后需重启"
                 >
@@ -1784,8 +1832,8 @@ export const Settings: React.FC = () => {
                 </Button>
               </div>
             </Section>
-            <Section title="智能体" name="agent-snapshot">
-              <div className="space-y-2">
+            <Section name="agent-snapshot">
+              <div className="space-y-2" data-guide="settings-agent">
                 <AgentConnectButtons />
                 <p className="text-sm text-app-text-4">
                   设置收件目录后，页面快照、HPOI 校正任务和图片想法都会交给连接到该目录的本机智能体。未设置时，纸飞机仍可复制页面快照。
@@ -1824,7 +1872,7 @@ export const Settings: React.FC = () => {
                 </div>
                 {agentDirectory && (
                   <div className="space-y-2 pt-2">
-                    <div className="flex items-start gap-3">
+                    <div data-setting="live" className="flex items-start gap-3">
                       <Switch
                         aria-label="实时访问"
                         checked={agentLiveAccess}
@@ -1836,7 +1884,7 @@ export const Settings: React.FC = () => {
                       </div>
                     </div>
                     {agentLiveAccess && (
-                      <div className="space-y-1">
+                      <div data-setting="library-permission" className="space-y-1">
                         <div>本地库权限</div>
                         <Radio.Group
                           aria-label="本地库权限"
@@ -1853,7 +1901,7 @@ export const Settings: React.FC = () => {
                       </div>
                     )}
                     {agentLiveAccess && (
-                      <div className="space-y-1">
+                      <div data-setting="hpoi-permission" className="space-y-1">
                         <div>HPOI 更正权限</div>
                         <Radio.Group
                           aria-label="HPOI 更正权限"
@@ -1869,7 +1917,7 @@ export const Settings: React.FC = () => {
                       </div>
                     )}
                     {agentLiveAccess && (
-                      <div className="flex items-start gap-3">
+                      <div data-setting="actions" className="flex items-start gap-3">
                         <Switch
                           aria-label="允许直接刷新订阅和重试下载"
                           checked={agentDownloadActions}
@@ -1885,7 +1933,7 @@ export const Settings: React.FC = () => {
                 )}
               </div>
             </Section>
-            <Section title="pixiv" name="pixiv">
+            <Section name="pixiv">
               <div className="space-y-3" data-guide="settings-pixiv-login">
                 <div>
                   <div className="mb-1 text-sm font-bold">
@@ -1912,19 +1960,16 @@ export const Settings: React.FC = () => {
                     </Button>
                   </div>
                   <p className="mt-1 text-xs text-app-text-5">
-                    点「打开 pixiv 登录页」→
-                    在浏览器里登录（验证码/两步验证都在浏览器完成）。
-                    <b>登录完成后一般会自动回到 P-Spider 并完成登录</b>
-                    ；若浏览器停在 accounts.pixiv.net/post-redirect 或提示「打开
-                    pixiv?」，点「打开」等它跳完。 实在不行时，把地址栏以
-                    pixiv://account/login?code=…
-                    结尾的整段粘到右侧点「完成登录」（code 约 30 秒有效）。
+                    点「打开 pixiv 登录页」，在浏览器中完成验证。
+                    <b>导航测试版不注册系统回调，浏览器可能打开其他版本。</b>
+                    如获得 pixiv://account/login?code=… 地址，请尽快粘贴完整地址并点「完成登录」。
+                    请勿分享该地址或令牌。
                   </p>
                 </div>
 
                 <Divider className="!my-2">高级 / 兜底</Divider>
 
-                <div>
+                <div data-setting="token">
                   <div className="mb-1 text-sm font-bold">
                     refresh_token（可选，长期有效）
                   </div>
@@ -1935,7 +1980,7 @@ export const Settings: React.FC = () => {
                     autoComplete="off"
                   />
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div data-setting="logout" className="flex flex-wrap items-center gap-2">
                   <Button loading={pixivBusy} onClick={savePixiv}>
                     保存并校验 refresh_token
                   </Button>
@@ -1954,7 +1999,7 @@ export const Settings: React.FC = () => {
                 </div>
               </div>
             </Section>
-            <Section title="fig-memo" name="parukamun">
+            <Section name="parukamun">
               <div
                 className="flex items-center gap-2 mb-3"
                 data-guide="settings-figmemo-enable"
@@ -1965,10 +2010,10 @@ export const Settings: React.FC = () => {
                   onChange={(v) => figmemo.setFeatureEnabled(v)}
                 />
                 <span className="text-sm text-app-text-5">
-                  开启后左侧显示「fig-memo」选项卡
+                  开启后可从「资讯」进入 fig-memo
                 </span>
               </div>
-              <div className="flex items-center flex-wrap gap-3">
+              <div data-setting="articles" className="flex items-center flex-wrap gap-3">
                 <span className="font-medium">fig-memo</span>
                 <Button
                   onClick={() =>
@@ -2004,7 +2049,7 @@ export const Settings: React.FC = () => {
                   {figmemoStatusText}
                 </span>
               </div>
-              <div className="mt-3">
+              <div data-setting="categories" className="mt-3">
                 <div className="text-sm text-app-text-4 mb-1">
                   分类订阅（开关 = 接收该类新文章；「建库」只建已开启的分类）
                 </div>
@@ -2039,7 +2084,7 @@ export const Settings: React.FC = () => {
                 量大）。标签（分类/厂商/年份/姿势·发型·体型）由站点数据**自动生成**，覆盖全部文章（含未下载），打开
                 fig-memo 选项卡时即会刷新。
               </p>
-              <div className="mt-3 pt-3 border-t-[1px] border-app-border-1">
+              <div data-setting="tags" className="mt-3 pt-3 border-t-[1px] border-app-border-1">
                 <Button
                   loading={rebuildingTags}
                   onClick={() => {
@@ -2074,7 +2119,7 @@ export const Settings: React.FC = () => {
                 </span>
               </div>
             </Section>
-            <Section title="视觉识别（WD14）" name="vision">
+            <Section name="vision">
               <div className="space-y-3">
                 <div className="space-y-3" data-guide="settings-wd14">
                   <div className="flex items-center gap-2 flex-wrap text-sm">
@@ -2135,7 +2180,7 @@ export const Settings: React.FC = () => {
                     {modelDl.total ? formatMB(modelDl.total) : '…'}
                   </div>
                 )}
-                <div className="flex items-center gap-2 text-sm">
+                <div data-setting="model-path" className="flex items-center gap-2 text-sm">
                   <span className="w-24 shrink-0 text-app-text-4">
                     模型目录
                   </span>
@@ -2149,7 +2194,7 @@ export const Settings: React.FC = () => {
                 </div>
                 {(visionCfg.engine || 'builtin') === 'external' && (
                   <>
-                    <div className="flex items-center gap-2 text-sm">
+                    <div data-setting="python" className="flex items-center gap-2 text-sm">
                       <span className="w-24 shrink-0 text-app-text-4">
                         Python
                       </span>
@@ -2209,7 +2254,7 @@ export const Settings: React.FC = () => {
                     </p>
                   </>
                 )}
-                <div className="flex items-center gap-2 flex-wrap text-sm">
+                <div data-setting="samples" className="flex items-center gap-2 flex-wrap text-sm">
                   <span>每篇取图数</span>
                   <Select
                     style={{ width: 120 }}
@@ -2227,7 +2272,7 @@ export const Settings: React.FC = () => {
                     设置调大后，已识别的文章会按新取图数重跑
                   </span>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap text-sm">
+                <div data-setting="release" className="flex items-center gap-2 flex-wrap text-sm">
                   <Button onClick={onReleaseVision}>释放模型 / 停止进程</Button>
                   <span className="text-xs text-app-text-5">
                     内置模型空闲 5 分钟自动卸载；不点识别不占 CPU
@@ -2239,8 +2284,8 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
             </Section>
-            <Section title="存储清理" name="storage">
-              <div className="space-y-2">
+            <Section name="storage">
+              <div data-setting="cleanup" className="space-y-2">
                 <div className="text-sm text-app-text-4">
                   缓存占用：
                   {formatStorage(
@@ -2280,7 +2325,7 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
             </Section>
-            <Section title="moeyo（手办资讯）" name="moeyo">
+            <Section name="moeyo">
               <div
                 className="flex items-center gap-2 mb-3"
                 data-guide="settings-moeyo-enable"
@@ -2291,10 +2336,10 @@ export const Settings: React.FC = () => {
                   onChange={(v) => moeyo.setFeatureEnabled(v)}
                 />
                 <span className="text-sm text-app-text-5">
-                  开启后左侧显示「moeyo」选项卡
+                  开启后可从「资讯」进入 moeyo
                 </span>
               </div>
-              <div className="flex items-center flex-wrap gap-3">
+              <div data-setting="articles" className="flex items-center flex-wrap gap-3">
                 <span className="font-medium">moeyo</span>
                 <Button
                   onClick={() =>
@@ -2332,7 +2377,7 @@ export const Settings: React.FC = () => {
                   {moeyoStatusText}
                 </span>
               </div>
-              <div className="mt-3">
+              <div data-setting="categories" className="mt-3">
                 <div className="text-sm text-app-text-4 mb-1">
                   分类订阅（开关 = 接收该类新文章；「建库」只建已开启的分类）
                 </div>
@@ -2391,7 +2436,7 @@ export const Settings: React.FC = () => {
                 量大）。标签（分类/厂商/年份）由站点数据**自动生成**，覆盖全部文章（含未下载）。
               </p>
             </Section>
-            <Section title="hpoi（手办情报）" name="hpoi">
+            <Section name="hpoi">
               <div
                 className="flex items-center gap-2 mb-3"
                 data-guide="settings-hpoi-enable"
@@ -2402,7 +2447,7 @@ export const Settings: React.FC = () => {
                   onChange={(v) => intel.setFeatureEnabled(v)}
                 />
                 <span className="text-sm text-app-text-5">
-                  开启后左侧显示「hpoi」选项卡，时间流纳入 hpoi 情报
+                  开启后可从「资讯」进入 HPOI，动态也会显示 HPOI 情报
                 </span>
               </div>
               <div data-guide="settings-hpoi-timeline">

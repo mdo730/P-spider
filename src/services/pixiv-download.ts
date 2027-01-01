@@ -5,6 +5,7 @@ import MediaType from '../enums/MediaType';
 import { PlatformMedia, PlatformPost } from '../platforms';
 import { prepareDownloadTask, useDownloadStore } from '../stores/download';
 import { withDownloadWrite } from './download-routing';
+import { newDownloadBatch } from '../utils/download-batches';
 import { appendDownloadHistory } from '../stores/download-history';
 import { useAppStateStore } from '../stores/app-state';
 import { useSettingsStore } from '../stores/settings';
@@ -50,7 +51,7 @@ function buildPost(
  * - ugoira 动图：下载 zip → Rust(ffmpeg) 转 mp4（勾选 GIF 转真 gif 时转 gif）
  * 返回加入下载的媒体数。
  */
-export async function downloadPixivWork(work: PixivWork): Promise<number> {
+export async function downloadPixivWork(work: PixivWork, batch = newDownloadBatch()): Promise<number> {
   const detail = await fetchPixivWorkDetail(work.id);
   if (detail.type === 'ugoira') {
     await downloadPixivUgoira(detail, work.thumbUrl);
@@ -63,7 +64,7 @@ export async function downloadPixivWork(work: PixivWork): Promise<number> {
   const { createDownloadTask } = useDownloadStore.getState();
   let count = 0;
   for (const media of post.medias || []) {
-    await createDownloadTask({ source: 'pixiv', post, media });
+    await createDownloadTask({ source: 'pixiv', post, media, batch });
     count += 1;
   }
   return count;

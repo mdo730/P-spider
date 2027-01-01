@@ -58,7 +58,7 @@ export const Item: React.FC<ItemProps> = ({
   }, [value]);
 
   return (
-    <section className="mb-4" aria-labelledby={labelId} tabIndex={0}>
+    <section data-setting={settingKey} className="mb-4" aria-labelledby={labelId} tabIndex={0}>
       <div className="mb-2 flex items-center">
         <label
           id={labelId}

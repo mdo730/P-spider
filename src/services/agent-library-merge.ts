@@ -15,6 +15,7 @@ import { probeTwitterAccount } from "../twitter/api";
 import type { TwitterAccountProbe } from "../twitter/api";
 import { aria2, AriaStatus } from "../utils/aria2";
 import { resolveVariables } from "../utils/file-name-template";
+import { invalidateLibraryVisualCache } from "./library-visual";
 import { invalidateTraceCache } from "../utils/library/trace";
 import {
   agentLibraryPermission,
@@ -701,6 +702,7 @@ async function applyMerge(
     if (result.status !== "done") return result;
     plans.delete(id);
     invalidateTraceCache();
+    invalidateLibraryVisualCache();
     const affected =
       source.rootId === target.rootId ? [target] : [source, target];
     onAgentLibraryChanged.emit({

@@ -30,6 +30,7 @@ import dayjs from 'dayjs';
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,9 +43,7 @@ import {
   MoeyoListItem,
   fetchPostDetail,
   fetchPostImages,
-  loadCachedSitePosts,
   parseMoeyoProduct,
-  refreshSitePosts,
   saveMoeyoMedia,
   saveMoeyoPost,
   setHpoiMatch,
@@ -58,6 +57,15 @@ import moeyoIcon from '../assets/platform-icons/moeyo.png';
 import { useMoeyoFavoritesStore } from '../stores/moeyo-favorites';
 import { useMoeyoTagsStore } from '../stores/moeyo-tags';
 import { useRouteStore } from '../stores/route';
+import { clearGridAnchor, WindowedGrid } from '../components/WindowedGrid';
+import { recordPerformance } from '../utils/performance-samples';
+import {
+  currentMoeyoItems,
+  readMoeyoList,
+  refreshMoeyoList,
+  shouldRefreshMoeyoItems,
+} from '../services/moeyo-list-session';
+import { useNearViewport } from '../hooks/useNearViewport';
 import { useSiteCacheStore } from '../stores/site-cache';
 import { ROUTES } from '../constants/routes';
 import {
@@ -84,22 +92,26 @@ ensureMediaProxy();
 const MOEYO_IMG_REFERER = 'https://moeyo.com/';
 
 /** 远程图走本地流式代理（缩略图、大图预览同等处理） */
+function MoeyoListCover({ src, alt }: { src: string; alt: string }) {
+  const [ref, near] = useNearViewport<HTMLImageElement>();
+  return (
+    <img ref={ref}
+      src={near ? remoteMoeyoImage(src) : undefined}
+      alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      className="w-full h-full object-cover transition-transform group-hover:scale-105"
+    />
+  );
+}
+
 function remoteMoeyoImage(url?: string): string | undefined {
   if (!url || !/^https?:/i.test(url)) return url;
   return mediaProxyUrl(url, MOEYO_IMG_REFERER);
 }
 
-// 会话级内存缓存：切走再切回 moeyo 时直接用内存列表，避免重复「读缓存→构建→同步标签→渲染」
-const ITEMS_TTL = 3 * 60 * 1000;
-const REFRESH_INTERVAL = 5 * 60 * 1000;
-let itemsCache: MoeyoListItem[] | null = null;
-let itemsCacheAt = 0;
-/** 该缓存对应的「站点缓存版本」；时间流刷新站点后版本 +1，使这里失效 */
-let itemsCacheVersion = -1;
-let lastRefreshAt = 0;
-
 /** 列表分页每页条数 */
 const PAGE_SIZE = 60;
+const moeyoItemKey = (item: MoeyoListItem) => item.postId;
+const moeyoScrollKey = (filter: string, page: number) => `moeyo:${filter}:${page}`;
 
 /**
  * 给正文里**指回 moeyo 文章**的超链接：末尾加一个 moeyo 小图标，并打上 `data-moeyo-id`
@@ -135,7 +147,6 @@ interface MoeyoListUi {
   keyword: string;
   sort: MoeyoSort;
   page: number;
-  scrollTop: number;
 }
 const listUiCache: MoeyoListUi = {
   catId: null,
@@ -144,7 +155,6 @@ const listUiCache: MoeyoListUi = {
   keyword: '',
   sort: 'date-desc',
   page: 1,
-  scrollTop: 0,
 };
 
 /** 会话级「正在看的文章」缓存：切标签页回来直接恢复（不重拉详情） */
@@ -154,6 +164,8 @@ interface OpenArticleCache {
   images: PlatformMedia[];
   localImages: { path: string; name: string }[];
   navList: MoeyoListItem[];
+  scrollTop: number;
+  pending?: Promise<void>;
 }
 let openArticleCache: OpenArticleCache | null = null;
 
@@ -170,13 +182,16 @@ export const MoeyoPage: React.FC = () => {
   const [catId, setCatId] = useState<string | null>(listUiCache.catId);
   const [yearId, setYearId] = useState<string | null>(listUiCache.yearId);
   const [favOnly, setFavOnly] = useState(listUiCache.favOnly);
-  const [items, setItems] = useState<MoeyoListItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const siteCacheVersion = useSiteCacheStore((s) => s.version);
+  const [items, setItems] = useState<MoeyoListItem[]>(() => currentMoeyoItems(siteCacheVersion) ?? []);
+  const [loading, setLoading] = useState(() => currentMoeyoItems(siteCacheVersion) === null);
+  const listRequest = useRef(0);
   const [keyword, setKeyword] = useState(listUiCache.keyword);
   const [sort, setSort] = useState<MoeyoSort>(listUiCache.sort);
   const [page, setPage] = useState(listUiCache.page);
   const listScrollRef = useRef<HTMLDivElement>(null);
-  const listUiMountedRef = useRef(false);
+  const filterKey = JSON.stringify([catId, yearId, favOnly, keyword, sort]);
+  const previousFilter = useRef(filterKey);
 
   // 持久化列表 UI 状态（切页/切标签页回来保持原样）
   useEffect(() => {
@@ -190,22 +205,12 @@ export const MoeyoPage: React.FC = () => {
 
   // 筛选 / 搜索 / 排序变化 → 回到第 1 页（首次挂载不重置，保留缓存页码）
   useEffect(() => {
-    if (!listUiMountedRef.current) {
-      listUiMountedRef.current = true;
-      return;
-    }
+    if (previousFilter.current === filterKey) return;
+    previousFilter.current = filterKey;
     setPage(1);
-    listUiCache.scrollTop = 0;
-  }, [catId, yearId, favOnly, keyword, sort]);
-
-  // 列表变化时同步到会话缓存，供切回时秒开（仅在有内容时记录，避免把初始空列表当成缓存）
-  useEffect(() => {
-    if (items.length > 0) {
-      itemsCache = items;
-      itemsCacheAt = Date.now();
-      itemsCacheVersion = useSiteCacheStore.getState().version;
-    }
-  }, [items]);
+    clearGridAnchor(moeyoScrollKey(filterKey, 1));
+    listScrollRef.current?.scrollTo({ top: 0 });
+  }, [filterKey]);
 
   const [selected, setSelected] = useState<MoeyoListItem | null>(null);
   // 与当前文章关联到同一 hpoi 词条的 fig-memo 文章（有则可跳转）
@@ -234,74 +239,79 @@ export const MoeyoPage: React.FC = () => {
 
   const load = useCallback(
     async (force = false) => {
-      // 快速路径：最近构建过就直接用内存列表（切回不卡），仅按间隔后台静默刷新。
-      // force=true（点「刷新」）时跳过，强制联网刷新。
-      if (
-        !force &&
-        itemsCache &&
-        itemsCache.length > 0 &&
-        Date.now() - itemsCacheAt < ITEMS_TTL &&
-        itemsCacheVersion === useSiteCacheStore.getState().version
-      ) {
-        setItems(itemsCache);
-        setLoading(false);
-        if (Date.now() - lastRefreshAt > REFRESH_INTERVAL) {
-          refreshSitePosts()
-            .then((next) => {
-              lastRefreshAt = Date.now();
-              setItems(next);
-            })
-            .catch(() => undefined);
+      const request = ++listRequest.current;
+      const version = useSiteCacheStore.getState().version;
+      const current = () => request === listRequest.current &&
+        version === useSiteCacheStore.getState().version;
+      const accept = (next: MoeyoListItem[] | null) => {
+        if (next && current()) setItems(next);
+      };
+
+      const cachedItems = currentMoeyoItems(version);
+      if (cachedItems) {
+        recordPerformance('moeyo-list-cache-hit', 1, 'moeyo');
+        setItems(cachedItems);
+        setLoading(force);
+        if (force || shouldRefreshMoeyoItems(version)) {
+          try {
+            accept(await refreshMoeyoList(version));
+          } catch (err: unknown) {
+            if (force && current()) message.error(getErrorMessage(err) || '刷新文章列表失败');
+          } finally {
+            if (current()) setLoading(false);
+          }
         }
         return;
       }
+
       setLoading(true);
       let shown = false;
-      // 列表显示与「订阅分类」解耦：始终展示站点全部文章；
-      // 订阅（enabledCategories）只决定后台追新时要自动下载哪些分类的新文章。
-      // 1) 本地缓存秒开
       try {
-        const cached = await loadCachedSitePosts();
-        if (cached) {
-          setItems(cached);
+        const cached = await readMoeyoList(version);
+        if (cached && current()) {
+          accept(cached);
           setLoading(false);
           shown = true;
         }
       } catch (err) {
         log.error(err);
       }
-      // 2) 后台联网刷新
+      if (!current()) return;
+
       try {
-        setItems(await refreshSitePosts());
-        lastRefreshAt = Date.now();
+        accept(await refreshMoeyoList(version));
       } catch (err: unknown) {
         log.error(err);
-        if (!shown) message.error(getErrorMessage(err) || '读取文章列表失败');
+        if (current() && !shown) message.error(getErrorMessage(err) || '读取文章列表失败');
       } finally {
-        setLoading(false);
+        if (current()) setLoading(false);
       }
     },
     [message],
   );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+    return () => { listRequest.current++; };
+  }, [load, siteCacheVersion]);
 
   const openPost = async (item: MoeyoListItem, list?: MoeyoListItem[]) => {
     if (list) setNavList(list);
-    openArticleCache = {
+    const article: OpenArticleCache = {
       item,
       detail: null,
       images: [],
       localImages: [],
       navList: list || openArticleCache?.navList || [],
+      scrollTop: 0,
     };
+    openArticleCache = article;
     setSelected(item);
     setDetail(null);
     setImages([]);
     setLocalImages([]);
     setDetailLoading(true);
+    article.pending = (async () => {
     try {
       // 同时拉「远程全量图片列表」+「本地已存图片」+「正文」：
       // 以远程列表为准，本地有的用本地（本地可能只存了部分，不能只显示本地）
@@ -320,14 +330,13 @@ export const MoeyoPage: React.FC = () => {
           }
         })(),
       ]);
+      if (openArticleCache !== article) return;
+      article.detail = d;
+      article.images = imgs;
+      article.localImages = local;
       setDetail(d);
       setImages(imgs);
       setLocalImages(local);
-      if (openArticleCache?.item.postId === item.postId) {
-        openArticleCache.detail = d;
-        openArticleCache.images = imgs;
-        openArticleCache.localImages = local;
-      }
       // 图片数以远程为准（无远程时用本地），顺手修正旧记录
       const count = imgs.length || local.length;
       if (count > 0 && item.imageCount !== count) {
@@ -349,10 +358,13 @@ export const MoeyoPage: React.FC = () => {
       }
     } catch (err: unknown) {
       log.error(err);
-      message.error(getErrorMessage(err) || '读取文章详情失败');
+      if (openArticleCache === article) message.error(getErrorMessage(err) || '读取文章详情失败');
     } finally {
-      setDetailLoading(false);
+      article.pending = undefined;
+      if (openArticleCache === article) setDetailLoading(false);
     }
+    })();
+    await article.pending;
   };
 
   const savePost = async () => {
@@ -443,11 +455,9 @@ export const MoeyoPage: React.FC = () => {
     const kw = keyword.trim().toLowerCase();
     if (kw) list = list.filter((it) => it.title.toLowerCase().includes(kw));
 
-    const cmpDate = (x: MoeyoListItem, y: MoeyoListItem) =>
-      x.date < y.date ? -1 : x.date > y.date ? 1 : 0;
-    const arr = [...list];
-    arr.sort((a, b) => (sort === 'date-asc' ? cmpDate(a, b) : cmpDate(b, a)));
-    return arr;
+    // buildItems 已按日期倒序，筛选和就地更新均保序。
+    if (sort === 'date-desc') return list;
+    return [...list].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   }, [items, tagIds, index, keyword, favSet, sort, favOnly]);
 
   // 响应时间流「查看正文」跳转：从 pendingArticle 打开指定文章
@@ -489,12 +499,19 @@ export const MoeyoPage: React.FC = () => {
     if (useRouteStore.getState().pendingArticle) return;
     const c = openArticleCache;
     if (!c) return;
-    setSelected(c.item);
-    setDetail(c.detail);
-    setImages(c.images);
-    setLocalImages(c.localImages);
-    if (c.navList.length) setNavList(c.navList);
-    setDetailLoading(false);
+    let active = true;
+    const restore = () => {
+      if (!active || openArticleCache !== c) return;
+      setSelected(c.item);
+      setDetail(c.detail);
+      setImages(c.images);
+      setLocalImages(c.localImages);
+      if (c.navList.length) setNavList(c.navList);
+      setDetailLoading(Boolean(c.pending));
+    };
+    restore();
+    void c.pending?.then(restore);
+    return () => { active = false; };
   }, []);
 
   // 保持缓存的 item 与当前 selected 同步（打标/收藏后回到文章仍是最新）
@@ -509,20 +526,13 @@ export const MoeyoPage: React.FC = () => {
     [filtered, page],
   );
   useEffect(() => {
-    if (page > pageCount) setPage(pageCount);
-  }, [page, pageCount]);
+    if (!loading && page > pageCount) setPage(pageCount);
+  }, [loading, page, pageCount]);
 
   const changePage = (p: number) => {
-    listUiCache.scrollTop = 0;
+    clearGridAnchor(moeyoScrollKey(filterKey, p));
     setPage(p);
   };
-
-  // 从详情返回 / 重新进入列表时，恢复上次滚动位置（等列表渲染出来再恢复）
-  useEffect(() => {
-    if (selected) return;
-    const el = listScrollRef.current;
-    if (el) el.scrollTop = listUiCache.scrollTop;
-  }, [selected, items.length, page]);
 
   const postUrl = selected?.link;
 
@@ -551,10 +561,12 @@ export const MoeyoPage: React.FC = () => {
       ? navList[navIndex + 1]
       : null;
 
-  // 切换文章时回到详情顶部
-  useEffect(() => {
-    detailScrollRef.current?.scrollTo({ top: 0 });
-  }, [selected?.postId]);
+  useLayoutEffect(() => {
+    if (detailLoading) return;
+    const article = openArticleCache;
+    if (article && article.item.postId === selected?.postId)
+      detailScrollRef.current?.scrollTo({ top: article.scrollTop });
+  }, [selected?.postId, detailLoading]);
 
   // 空格键 = 下一篇（在输入框/可编辑元素内不触发，避免打字或误触按钮）
   useEffect(() => {
@@ -760,7 +772,14 @@ export const MoeyoPage: React.FC = () => {
             </Button>
           )}
         </div>
-        <div className="flex-1 overflow-y-auto pb-10" ref={detailScrollRef}>
+        <div
+          className="flex-1 overflow-y-auto pb-10"
+          ref={detailScrollRef}
+          onScroll={(event) => {
+            if (openArticleCache?.item.postId === selected.postId && !detailLoading)
+              openArticleCache.scrollTop = event.currentTarget.scrollTop;
+          }}
+        >
           <article className="select-text bg-app-surface rounded-md border-[1px] border-app-border-2 max-w-4xl mx-auto p-6">
             <h1 className="text-2xl font-bold leading-snug">
               {selected.title}
@@ -1087,9 +1106,6 @@ export const MoeyoPage: React.FC = () => {
           <div
             className="flex-1 overflow-y-auto pb-6"
             ref={listScrollRef}
-            onScroll={(e) => {
-              listUiCache.scrollTop = e.currentTarget.scrollTop;
-            }}
           >
             {loading && items.length === 0 ? (
               <div className="flex justify-center py-20">
@@ -1098,8 +1114,14 @@ export const MoeyoPage: React.FC = () => {
             ) : filtered.length === 0 ? (
               <Empty className="mt-16" description="暂无文章" />
             ) : (
-              <ul className="grid grid-cols-[repeat(auto-fill,minmax(9rem,10rem))] gap-3">
-                {pagedItems.map((item) => {
+              <WindowedGrid
+                items={pagedItems}
+                viewport={listScrollRef}
+                scrollKey={moeyoScrollKey(filterKey, page)}
+                className="grid grid-cols-[repeat(auto-fill,minmax(9rem,10rem))] gap-3 auto-rows-[15.5rem]"
+                samplePage="moeyo"
+                itemKey={moeyoItemKey}
+                renderItem={(item) => {
                   const ctx = {
                     localPath: item.coverPath,
                     remoteUrl: item.coverUrl,
@@ -1137,17 +1159,7 @@ export const MoeyoPage: React.FC = () => {
                               wrapperClassName="w-full h-full"
                             />
                           ) : item.coverUrl ? (
-                            <img
-                              src={remoteMoeyoImage(item.coverUrl)}
-                              alt={item.title}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).style.display =
-                                  'none';
-                              }}
-                              className="w-full h-full object-cover transition-transform group-hover:scale-105"
-                            />
+                            <MoeyoListCover src={item.coverUrl} alt={item.title} />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-app-text-5 text-sm">
                               无封面
@@ -1194,8 +1206,8 @@ export const MoeyoPage: React.FC = () => {
                       </li>
                     </Dropdown>
                   );
-                })}
-              </ul>
+                }}
+              />
             )}
           </div>
           {!loading && filtered.length > PAGE_SIZE && (

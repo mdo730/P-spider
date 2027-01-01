@@ -112,7 +112,7 @@ pub struct CoreStatus {
 
 fn app_data() -> PathBuf {
   let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-  PathBuf::from(base).join("p-spider")
+  PathBuf::from(base).join("p-spider-navigation-test")
 }
 fn core_dir() -> PathBuf {
   app_data().join("mihomo")

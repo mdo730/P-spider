@@ -73,7 +73,7 @@ export function formatAgentSetup(
     '请直接完成配置和核对。先检查本机可用的 Node.js，可用时优先使用其绝对路径。这个服务需要 Node.js 20 或更新版本。如果你没有本机配置权限，或者找不到可用的 Node.js，请告诉我具体缺什么。',
     clientSetup[client],
     '上面的两个参数依次是 MCP 脚本绝对路径和 P-Spider 收件目录。把它们作为独立的参数值传递，确保中文或空格路径能正常使用。',
-    '若当前会话已经加载了工具，请调用 get_mcp_runtime_info 查看客户端实际加载的 MCP 版本和工具列表，再调用 get_app_guide 查看说明书。此版应显示 MCP 1.3.0 或更新版本。实时读取和操作由 P-Spider 的「设置 → 常规 → 智能体」控制，请保留现有权限。',
+    '若当前会话已经加载了工具，请调用 get_mcp_runtime_info 查看客户端实际加载的 MCP 版本和工具列表，再调用 get_app_guide 查看说明书。此版应显示 MCP 1.5.0 或更新版本。实时读取和操作由 P-Spider 的「设置 → 常规 → 智能体」控制，请保留现有权限。',
   ].join('\n\n');
 }
 

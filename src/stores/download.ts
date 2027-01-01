@@ -6,7 +6,8 @@ import * as R from 'ramda';
 import { create } from 'zustand';
 import { CreationTask } from '../interfaces/CreationTask';
 import { DownloadFilter } from '../interfaces/DownloadFilter';
-import { DownloadTask } from '../interfaces/DownloadTask';
+import { DownloadBatch, DownloadTask } from '../interfaces/DownloadTask';
+import { newDownloadBatch, stillSelected, type QueueAction } from '../utils/download-batches';
 import { AriaStatus, aria2 } from '../utils/aria2';
 import { getUserMedias, getUserTweets } from '../twitter/api';
 import { useSettingsStore } from './settings';
@@ -25,9 +26,20 @@ import { unicodeFilenamify } from '../utils/unicode';
 import dayjs from 'dayjs';
 import { notification as antNotification } from 'antd';
 import { EventEmitter } from '../utils/event';
-import { delay } from '../utils';
 import { pinUserFolderName } from '../services/user-folders';
 import { routedDownloadDir, withDownloadWrite } from '../services/download-routing';
+import {
+  EXISTING_FILE_MESSAGE,
+  isExistingFileConflict,
+  MAX_PAWCHIVE_COOLDOWN_MS,
+  pawchiveHttpStatus,
+  recoverPawchiveRetry,
+} from '../services/pawchive-download-retry';
+import { pawchiveScheduler } from '../services/pawchive-download-scheduler';
+import { finishPawchiveTransfer, pawchiveTransferMessage, submitPawchiveTransfer } from '../services/pawchive-transport';
+import { checkPawchiveOutput, isPawchiveTempName, pawchiveOutputKey, samePawchiveAttachment } from '../services/pawchive-existing-file';
+import { resolveLegacyPawchiveTask } from '../services/pawchive-resolve-legacy';
+import { useAppStateStore } from './app-state';
 import {
   flushFailedDownloadTasks,
   loadFailedDownloadTasks,
@@ -46,6 +58,7 @@ function log() {
 export const onTaskCompleted = new EventEmitter<DownloadTask>();
 
 export interface CreateDownloadTaskParams {
+  batch?: DownloadBatch;
   source: PlatformSource;
   post: PlatformPost;
   media: PlatformMedia;
@@ -56,52 +69,82 @@ export interface CreateDownloadTaskParams {
 const AUTO_RETRY_MAX = 8;
 /** 排队中尚未提交给 aria2 的临时 gid 前缀 */
 const PENDING_GID_PREFIX = 'pending-';
-/** pawchive 附件请求最小间隔（服务器要求 ≤1 请求/秒） */
-const PAWCHIVE_ADD_SPACING_MS = 1200;
-/** 可识别的 pawchive 下载 UA（对方明确要求不要伪装浏览器） */
-const PAWCHIVE_UA =
-  'P-Spider/1.9.3 (+https://github.com/mdo730/P-spider)';
-const MAX_PAWCHIVE_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const PAWCHIVE_AUTO_RETRY_SPACING_MS = 15_000;
 
-let lastPawchiveAddAt = 0;
-let pawchiveCooldownUntil = 0;
-/** pawchive addUri 串行链：保证同一时间只有一个请求在排队/提交 */
-let pawchiveChain: Promise<void> = Promise.resolve();
+let nextPawchiveAutoRetryAt = 0;
+let pawchiveAutoRetryPending = false;
 let failedTasksLoaded = false;
 let failedRetryLoopStarted = false;
 const retryingTaskGids = new Set<string>();
+const dispatchingPending = new Set<string>();
 const handlingFailureGids = new Set<string>();
+const validatingPawchiveGids = new Set<string>();
+let admissionTail: Promise<unknown> = Promise.resolve();
+function admitDownloads<T>(run: () => Promise<T>): Promise<T> {
+  const result = admissionTail.then(() => withDownloadWrite(run));
+  admissionTail = result.catch(() => undefined);
+  return result;
+}
 
-async function withPawchiveSlot<T>(
-  fn: () => Promise<T>,
-  opts?: { skipIfCooling?: boolean },
-): Promise<T | null> {
-  let release!: () => void;
-  const prev = pawchiveChain;
-  pawchiveChain = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await prev.catch(() => undefined);
-  try {
-    for (;;) {
-      const now = Date.now();
-      const cooldownWait = pawchiveCooldownUntil - now;
-      if (cooldownWait > 0) {
-        // 全局冷却期间不发射新请求
-        if (opts?.skipIfCooling) return null;
-        await delay(cooldownWait);
-        continue;
-      }
-      const spacingWait = lastPawchiveAddAt + PAWCHIVE_ADD_SPACING_MS - now;
-      if (spacingWait <= 0) break;
-      // 仅为了错峰（≥1.2s 间隔）而等待，不跳过
-      await delay(spacingWait);
-    }
-    lastPawchiveAddAt = Date.now();
-    return await fn();
-  } finally {
-    release();
+const pawchiveSkipLabels = {
+  queued: '同一附件已在队列，原任务继续执行',
+  queuedConflict: '另一项下载正在使用同一目标文件名',
+  downloaded: '已下载，已跳过',
+  conflict: '文件已存在，原文件已保留',
+  unavailable: '无法核验目标文件，未提交下载',
+} as const;
+
+interface PawchiveSkipNotice {
+  reason: keyof typeof pawchiveSkipLabels;
+  destination: string;
+}
+
+function announcePawchiveSkips(notices: PawchiveSkipNotice[]) {
+  if (!notices.length) return;
+  const totals = new Map<PawchiveSkipNotice['reason'], number>();
+  for (const {reason} of notices) totals.set(reason, (totals.get(reason) ?? 0) + 1);
+  const description = notices.length === 1 ? notices[0].destination :
+    [...totals].map(([reason, count]) => count + ' 项：' + pawchiveSkipLabels[reason]).join('。') +
+      '。示例路径：' + notices[0].destination;
+  const message = notices.length === 1 ? pawchiveSkipLabels[notices[0].reason] :
+    '本次未重复提交 ' + notices.length + ' 项';
+  const kind = totals.has('conflict') || totals.has('queuedConflict') || totals.has('unavailable')
+    ? 'warning' : 'info';
+  antNotification[kind]({ key: 'pawchive-skip-summary', message, description });
+}
+
+async function skipPawchiveOutput(
+  task: DownloadTask,
+  queued: DownloadTask[],
+  pendingGid?: string,
+  notices?: PawchiveSkipNotice[],
+) {
+  if (task.source !== 'pawchive') return false;
+  const skipped = async (reason: PawchiveSkipNotice['reason']) => {
+    const notice = { reason, destination: await path.join(task.dir, task.fileName) };
+    if (notices) notices.push(notice);
+    else announcePawchiveSkips([notice]);
+    return true;
+  };
+  const key = pawchiveOutputKey(task);
+  const existing = !pendingGid ? queued.find((item) =>
+    item.source === 'pawchive' &&
+    [AriaStatus.Active, AriaStatus.Waiting, AriaStatus.Paused].includes(item.status) &&
+    pawchiveOutputKey(item) === key,
+  ) : undefined;
+  if (existing)
+    return skipped(samePawchiveAttachment(task, existing) || (task.downloadUrl === existing.downloadUrl && task.post.id === existing.post.id)
+      ? 'queued' : 'queuedConflict');
+
+  const result = await checkPawchiveOutput(task, queued).catch(() => 'unknown' as const);
+  if (result === 'missing') {
+    if (pendingGid && !task.pawchiveTempName)
+      task.pawchiveTempName = '.p-spider-download-' + nanoid() + '.part';
+    return false;
   }
+  if (result === 'resume' && !task.pawchiveTempName) return false;
+  return skipped(result === 'downloaded' ? 'downloaded' :
+    result === 'conflict' || result === 'resume' ? 'conflict' : 'unavailable');
 }
 
 async function mergeAriaStatusToDownloadTask(
@@ -116,7 +159,7 @@ async function mergeAriaStatusToDownloadTask(
     completeSize: Number(ariaStatus.completedLength),
     totalSize: Number(ariaStatus.totalLength),
     downloadSpeed: Number(ariaStatus.downloadSpeed) || 0,
-    fileName: await path.basename(ariaStatus.files[0].path),
+    fileName: oldTask.pawchiveTempName ? oldTask.fileName : await path.basename(ariaStatus.files[0].path),
     error: ariaStatus.errorMessage,
     dir: ariaStatus.dir,
     updatedAt: now,
@@ -186,6 +229,7 @@ async function prepareArchiverDirectory(
 }
 
 export async function prepareDownloadTask({
+  batch,
   source,
   post,
   media,
@@ -259,6 +303,7 @@ export async function prepareDownloadTask({
 
   const task: DownloadTask = {
     gid: '',
+    batch,
     source,
     status: AriaStatus.Waiting,
     completeSize: 0,
@@ -279,14 +324,26 @@ export async function prepareDownloadTask({
 
 const creationTaskAbortControllerMap = new Map<string, AbortController>();
 
-/** 构造 aria2 addUri 的选项：归档站下载加 UA + Referer，降低 Cloudflare 限流（429） */
+/** 构造 aria2 addUri 选项。Pawchive 使用 aria2 自带的 User-Agent。 */
 function aria2DownloadOptions(task: DownloadTask): Record<string, any> {
   const options: Record<string, any> = {
     dir: task.dir,
-    out: task.fileName,
+    out: isPawchiveTempName(task.pawchiveTempName) ? task.pawchiveTempName : task.fileName,
   };
+  if (task.source === 'pawchive') {
+    return {
+      ...options,
+      'max-tries': '1',
+      split: '1',
+      'retry-wait': '0',
+      'follow-metalink': 'false',
+      'follow-torrent': 'false',
+      'allow-overwrite': 'false',
+      'auto-file-renaming': 'false',
+      header: ['Accept: */*', 'Accept-Encoding: identity'],
+    };
+  }
   if (task.source !== 'twitter') {
-    const isPawchive = task.source === 'pawchive';
     const referer =
       task.source === 'figmemo'
         ? 'https://fig-memo-r18.site/'
@@ -298,37 +355,43 @@ function aria2DownloadOptions(task: DownloadTask): Record<string, any> {
               ? 'https://www.hpoi.net/'
               : 'https://pawchive.pw/';
     const header = [
-      isPawchive
-        ? `User-Agent: ${PAWCHIVE_UA}`
-        : 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       `Referer: ${referer}`,
-      isPawchive
-        ? 'Accept: */*'
-        : 'Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      'Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8',
       'Accept-Encoding: gzip, deflate, br',
     ];
-    // pawchive 明确要求可识别 UA，不再发送浏览器 Sec-Fetch-* 伪装头
-    if (!isPawchive) {
-      header.push(
+    header.push(
         'Sec-Fetch-Dest: image',
         'Sec-Fetch-Mode: no-cors',
         'Sec-Fetch-Site: cross-site',
-      );
-    }
+    );
     // pixiv：若填了 Cookie 一并带上（i.pximg.net 主要靠 Referer，Cookie 聊备一格）
     if (task.source === 'pixiv') {
       const cookie = useSettingsStore.getState().pixiv?.cookie;
       if (cookie) header.push(`Cookie: ${cookie}`);
     }
     options.header = header;
-    if (isPawchive) {
-      // 禁止 aria2 内部快速重试，统一交给后台重试队列做长退避
-      options['max-tries'] = '1';
-      options['retry-wait'] = '0';
-    }
   }
   return options;
+}
+
+function submitAriaDownload(task: DownloadTask, url: string): Promise<string> {
+  const options = aria2DownloadOptions(task);
+  if (task.source !== 'pawchive') return aria2.invoke('aria2.addUri', [url], options);
+  const settings = useSettingsStore.getState().proxy;
+  const configured = settings.useSystem ? useAppStateStore.getState().systemProxyUrl : settings.url;
+  if (settings.enable && (!configured || aria2.appliedProxyUrl !== configured))
+    throw new Error('Pawchive 代理未就绪');
+  return submitPawchiveTransfer(url, settings.enable ? configured : '', options);
+}
+
+async function removeAriaDownload(gid: string): Promise<void> {
+  try {
+    await aria2.invoke('aria2.remove', gid);
+  } finally {
+    await finishPawchiveTransfer(gid);
+  }
 }
 
 interface FailurePlan {
@@ -345,6 +408,12 @@ function planTaskFailure(
 ): FailurePlan {
   const msg = rawError || '未知原因';
   const low = msg.toLowerCase();
+  if (task.source === 'pawchive' && msg.startsWith('Pawchive 文件校验失败')) {
+    return { retryable: false, friendlyError: msg, delayMs: 0, useThumb: false };
+  }
+  if (isExistingFileConflict(errorCode, msg)) {
+    return { retryable: false, friendlyError: EXISTING_FILE_MESSAGE, delayMs: 0, useThumb: false };
+  }
   const errCode = errorCode;
   const attemptsUsed = Math.max(
     0,
@@ -375,7 +444,7 @@ function planTaskFailure(
 
   const isNotFound =
     errCode === 3 || /resource not found|status=404|\b404\b|not found/i.test(msg);
-  if (isNotFound && canUseThumb) {
+  if (isNotFound && canUseThumb && task.source !== 'pawchive') {
     return {
       retryable: true,
       friendlyError: `原图 404，将改用缩略图重试（${msg}）`,
@@ -400,10 +469,16 @@ function planTaskFailure(
     };
   }
 
-  const isPawchiveRateLimit =
-    task.source === 'pawchive' &&
-    /aborted|403|429|too many|forbidden|rate limit|cloudflare|bot/i.test(low);
-  if (isPawchiveRateLimit) {
+  const pawchiveStatus = task.source === 'pawchive' ? pawchiveHttpStatus(msg) : undefined;
+  if (pawchiveStatus === 403) {
+    return {
+      retryable: false,
+      friendlyError: `Pawchive 返回 HTTP 403（拒绝访问）。可核对网络后单条重试（${msg}）`,
+      delayMs: 0,
+      useThumb: false,
+    };
+  }
+  if (pawchiveStatus === 429) {
     // pawchive 明确限流：10 分钟起步、指数退避、最高 2 小时；同时设置全局冷却
     const base = 10 * 60 * 1000;
     const delayMs = cap(
@@ -412,13 +487,14 @@ function planTaskFailure(
     );
     return {
       retryable: true,
-      friendlyError: `pawchive 限流/反爬（${msg}），已加入自动重试队列`,
+      friendlyError: `Pawchive HTTP 429 限流（${msg}），已加入自动重试队列`,
       delayMs,
       useThumb: false,
     };
   }
 
   const isRateLimit =
+    task.source !== 'pawchive' &&
     /403|429|too many|forbidden|rate limit|cloudflare|aborted/i.test(low);
   if (isRateLimit) {
     const delayMs = cap(
@@ -469,7 +545,13 @@ async function handleTaskFailure(
   }
   handlingFailureGids.add(failureKey);
   try {
-    await handleTaskFailureInternal(task, rawError, errorCode);
+    const transfer = task.source === 'pawchive' ? await finishPawchiveTransfer(task.gid) : undefined;
+    const latest = useDownloadStore.getState().downloadTasks.find((item) => item.gid === task.gid);
+    if (!latest || (latest.autoRetryDisabled && !latest.retryingAt)) return;
+    const status = transfer?.status;
+    if (status && status >= 400) rawError = 'Pawchive HTTP ' + status;
+    else if (transfer?.detail) rawError = pawchiveTransferMessage(transfer.detail) ?? rawError;
+    await handleTaskFailureInternal(task, rawError, errorCode, status === 429 ? transfer?.retryAt : undefined);
   } finally {
     handlingFailureGids.delete(failureKey);
   }
@@ -479,27 +561,20 @@ async function handleTaskFailureInternal(
   task: DownloadTask,
   rawError: string,
   errorCode?: number,
+  serverRetryAt?: number,
 ): Promise<void> {
   const plan = planTaskFailure(task, rawError, errorCode);
   const now = Date.now();
   const remainingBefore = task.ariaRetryCountRemains ?? 0;
   const store = useDownloadStore.getState();
+  const serverRateLimited = task.source === 'pawchive' && pawchiveHttpStatus(rawError) === 429;
+  const rateLimitUntil = serverRateLimited ? serverRetryAt ?? now + plan.delayMs : undefined;
+  if (rateLimitUntil)
+    pawchiveScheduler.deferUntil(rateLimitUntil);
   if (plan.retryable && remainingBefore > 0) {
-    const isPawchiveRateLimit =
-      task.source === 'pawchive' &&
-      /aborted|403|429|too many|forbidden|rate limit|cloudflare|bot/i.test(
-        rawError || '',
-      );
-    if (isPawchiveRateLimit) {
-      // 记录全局冷却（下一次请求/重试都要等到冷却结束）
-      pawchiveCooldownUntil = Math.max(
-        pawchiveCooldownUntil,
-        now + plan.delayMs,
-      );
-    }
     const nextRetryAt = Math.max(
-      now + plan.delayMs,
-      task.source === 'pawchive' ? pawchiveCooldownUntil : 0,
+      rateLimitUntil ?? now + plan.delayMs,
+      task.source === 'pawchive' ? pawchiveScheduler.coolingUntil : 0,
     );
     const updated: DownloadTask = {
       ...task,
@@ -513,6 +588,7 @@ async function handleTaskFailureInternal(
       // 重试次数在真正提交重试时扣减；这里只安排下一次重试
       ariaRetryCountRemains: remainingBefore,
       nextRetryAt,
+      pawchiveRateLimitUntil: rateLimitUntil,
       autoRetryDisabled: false,
       retryingAt: undefined,
       updatedAt: now,
@@ -541,6 +617,7 @@ async function handleTaskFailureInternal(
     downloadUrl: plan.useThumb ? task.media.thumbUrl! : task.downloadUrl,
     ariaRetryCountRemains: 0,
     nextRetryAt: undefined,
+    pawchiveRateLimitUntil: rateLimitUntil,
     autoRetryDisabled: true,
     retryingAt: undefined,
     updatedAt: now,
@@ -565,8 +642,8 @@ async function retryFailedTask(
     .downloadTasks.find((t) => t.gid === gid);
   if (!current || current.isMega) return;
   retryingTaskGids.add(gid);
+  let releaseSlot: (() => void) | undefined;
   try {
-    const now = Date.now();
     const remaining = opts.resetRetries
       ? AUTO_RETRY_MAX
       : (current.ariaRetryCountRemains ?? 0);
@@ -574,22 +651,43 @@ async function retryFailedTask(
     const remainingOnDispatch = opts.resetRetries
       ? AUTO_RETRY_MAX
       : Math.max(0, remaining - 1);
-    if (current.source === 'pawchive' && Date.now() < pawchiveCooldownUntil) {
+    let resolved = current;
+    if (current.source === 'pawchive' && Date.now() >= pawchiveScheduler.coolingUntil) {
+      resolved = await resolveLegacyPawchiveTask(current);
+    }
+    if (current.source === 'pawchive') {
+      releaseSlot = await pawchiveScheduler.acquire(() =>
+        useDownloadStore.getState().downloadTasks.some((task) =>
+          task.gid === gid && (!task.autoRetryDisabled || (opts.manual && task === current)),
+        ),
+      );
+      if (!releaseSlot && Date.now() >= pawchiveScheduler.coolingUntil) return;
+    }
+    if (current.source === 'pawchive' && !releaseSlot) {
+      const latest = useDownloadStore.getState().downloadTasks.find((task) => task.gid === gid);
+      if (!latest || (latest.autoRetryDisabled && (!opts.manual || latest !== current))) return;
       const waiting: DownloadTask = {
-        ...current,
+        ...latest,
         status: AriaStatus.Error,
-        error: current.error || 'pawchive 限流冷却中，等待自动重试',
-        nextRetryAt: pawchiveCooldownUntil,
+        error: latest.error || 'pawchive 限流冷却中，等待自动重试',
+        nextRetryAt: pawchiveScheduler.coolingUntil,
+        pawchiveWaitUntil: pawchiveScheduler.coolingUntil,
         ariaRetryCountRemains: remaining,
         autoRetryDisabled: false,
         retryingAt: undefined,
-        updatedAt: now,
+        updatedAt: Date.now(),
       };
       useDownloadStore.getState().replaceDownloadTask(gid, waiting);
       return;
     }
+    const latest = useDownloadStore.getState().downloadTasks.find((task) => task.gid === gid);
+    if (!latest || (latest.autoRetryDisabled && (!opts.manual || latest !== current))) return;
+    const now = Date.now();
     const baseTask: DownloadTask = {
-      ...current,
+      ...latest,
+      downloadUrl: resolved.downloadUrl,
+      media: resolved.media,
+      pawchiveWaitUntil: undefined,
       error: current.error || '',
       ariaRetryCountRemains: remainingOnDispatch,
       autoRetryDisabled: false,
@@ -612,56 +710,40 @@ async function retryFailedTask(
       if (!t || t.autoRetryDisabled) {
         return null;
       }
-      baseTask.dir = await routedDownloadDir(
+      const nextDir = await routedDownloadDir(
         useSettingsStore.getState().download.saveDirBase,
         baseTask.dir, baseTask.source, baseTask.post.creator,
       );
-      const newGid = await aria2.invoke(
-        'aria2.addUri',
-        [url],
-        aria2DownloadOptions(baseTask),
-      );
+      if (baseTask.pawchiveTempName && nextDir !== baseTask.dir &&
+          await fs.exists(await path.join(baseTask.dir, baseTask.pawchiveTempName))) {
+        throw new Error('Pawchive 下载路径已变化，已有临时文件已保留。');
+      }
+      baseTask.dir = nextDir;
+      if (await skipPawchiveOutput(baseTask, useDownloadStore.getState().downloadTasks, gid)) {
+        const store = useDownloadStore.getState();
+        const existing = store.downloadTasks.find((item) => item.gid === gid);
+        if (existing?.retryingAt) store.replaceDownloadTask(gid, {
+          ...existing, retryingAt: undefined, autoRetryDisabled: true,
+          nextRetryAt: undefined, error: '目标文件已存在或无法核验，未提交下载。',
+        });
+        return null;
+      }
+      if (baseTask.pawchiveTempName) {
+        if (!(await savePawchiveStaging(gid, baseTask, true))) return null;
+      }
+      const newGid = await submitAriaDownload(baseTask, url);
       const status = await aria2.tellStatus(newGid).catch(() => null);
       return { newGid, status };
     });
-    const result =
-      baseTask.source === 'pawchive'
-        ? await withPawchiveSlot(submit, { skipIfCooling: true })
-        : await submit();
-    if (!result) {
-      const cur = useDownloadStore
-        .getState()
-        .downloadTasks.find((t) => t.gid === gid);
-      if (cur?.retryingAt) {
-        if (cur.source === 'pawchive' && pawchiveCooldownUntil > Date.now()) {
-          // 排队期间其他任务触发限流冷却：退回等待列表，不在队列里干等
-          useDownloadStore.getState().replaceDownloadTask(gid, {
-            ...cur,
-            retryingAt: undefined,
-            status: AriaStatus.Error,
-            error: 'pawchive 限流冷却中，等待自动重试',
-            nextRetryAt: pawchiveCooldownUntil,
-            ariaRetryCountRemains: remaining,
-            autoRetryDisabled: false,
-            updatedAt: Date.now(),
-          });
-        } else {
-          // 已停止重试 / 被移除：仅清理重试中标记
-          useDownloadStore.getState().replaceDownloadTask(gid, {
-            ...cur,
-            retryingAt: undefined,
-            updatedAt: Date.now(),
-          });
-        }
-      }
-      return;
-    }
+    const result = await submit();
+    if (!result) return;
     const { newGid, status } = result;
     const afterSubmit = useDownloadStore
       .getState()
       .downloadTasks.find((t) => t.gid === gid);
     if (!afterSubmit || afterSubmit.autoRetryDisabled) {
-      aria2.invoke('aria2.remove', newGid).catch(() => undefined);
+      if (baseTask.source === 'pawchive') await removeAriaDownload(newGid).catch(() => undefined);
+      else await aria2.invoke('aria2.remove', newGid).catch(() => undefined);
       if (afterSubmit?.retryingAt) {
         useDownloadStore.getState().replaceDownloadTask(gid, {
           ...afterSubmit,
@@ -675,7 +757,8 @@ async function retryFailedTask(
       ...baseTask,
       gid: newGid,
       downloadUrl: url,
-      status: status?.status || AriaStatus.Active,
+      status: baseTask.source === 'pawchive' && status?.status === AriaStatus.Complete
+        ? AriaStatus.Active : status?.status || AriaStatus.Active,
       completeSize: status ? Number(status.completedLength) : 0,
       totalSize: status ? Number(status.totalLength) : Infinity,
       downloadSpeed: status ? Number(status.downloadSpeed) || 0 : 0,
@@ -683,11 +766,15 @@ async function retryFailedTask(
       ariaErrorCode:
         status?.errorCode != null ? Number(status.errorCode) : undefined,
       nextRetryAt: undefined,
+      pawchiveRateLimitUntil: undefined,
       autoRetryDisabled: false,
       retryingAt: undefined,
       updatedAt: Date.now(),
     };
     useDownloadStore.getState().replaceDownloadTask(gid, updated);
+    if (baseTask.source === 'pawchive' && status?.status === AriaStatus.Complete) {
+      await useDownloadStore.getState().syncDownloadTaskStatus(newGid);
+    }
     log().info('Failed task retried', {
       oldGid: gid,
       newGid,
@@ -714,17 +801,31 @@ async function retryFailedTask(
       );
     }
   } finally {
+    releaseSlot?.();
     retryingTaskGids.delete(gid);
   }
+}
+
+async function savePawchiveStaging(gid: string, task: DownloadTask, retry = false): Promise<boolean> {
+  const current = () => useDownloadStore.getState().downloadTasks.find((item) => item.gid === gid);
+  const valid = (entry?: DownloadTask) => Boolean(entry && (!retry || (entry.retryingAt && !entry.autoRetryDisabled)));
+  if (!valid(current())) return false;
+  useDownloadStore.getState().replaceDownloadTask(gid, { ...task });
+  if (failedTasksLoaded) await flushFailedDownloadTasks();
+  return valid(current());
 }
 
 /** pawchive 新任务：放进限速队列提交，冷却期间自动转为失败列表等待重试 */
 function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
   void (async () => {
+    let releaseSlot: (() => void) | undefined;
     try {
       const url = task.downloadUrl;
-      const newGid = await withPawchiveSlot(
-        () => withDownloadWrite(async () => {
+      releaseSlot = await pawchiveScheduler.acquire(() =>
+        useDownloadStore.getState().downloadTasks.some((task) => task.gid === pendingGid),
+      );
+      if (releaseSlot) dispatchingPending.add(pendingGid);
+      const newGid = releaseSlot ? await withDownloadWrite(async () => {
           if (
             !useDownloadStore
               .getState()
@@ -736,25 +837,27 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
             useSettingsStore.getState().download.saveDirBase,
             task.dir, task.source, task.post.creator,
           );
-          return await aria2.invoke(
-            'aria2.addUri',
-            [url],
-            aria2DownloadOptions(task),
-          );
-        }),
-        { skipIfCooling: true },
-      );
+          const store = useDownloadStore.getState();
+          if (await skipPawchiveOutput(task, store.downloadTasks, pendingGid)) {
+            await store.removeDownloadTask(pendingGid);
+            return null;
+          }
+          if (task.pawchiveTempName && !(await savePawchiveStaging(pendingGid, task))) return null;
+          if (!useDownloadStore.getState().downloadTasks.some((item) => item.gid === pendingGid)) return null;
+          return await submitAriaDownload(task, url);
+        }) : null;
       if (!newGid) {
         const current = useDownloadStore
           .getState()
           .downloadTasks.find((t) => t.gid === pendingGid);
-        if (current && pawchiveCooldownUntil > Date.now()) {
+        if (current && pawchiveScheduler.coolingUntil > Date.now()) {
           const converted: DownloadTask = {
             ...current,
             gid: `failed-${nanoid()}`,
             status: AriaStatus.Error,
             error: 'pawchive 限流冷却中，等待自动重试',
-            nextRetryAt: pawchiveCooldownUntil,
+            nextRetryAt: pawchiveScheduler.coolingUntil,
+            pawchiveWaitUntil: pawchiveScheduler.coolingUntil,
             autoRetryDisabled: false,
             ariaRetryCountRemains: current.ariaRetryCountRemains ?? AUTO_RETRY_MAX,
             completeSize: 0,
@@ -765,7 +868,7 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
           useDownloadStore.getState().replaceDownloadTask(pendingGid, converted);
           log().warn('pawchive cooling, task queued for auto retry', {
             fileName: current.fileName,
-            nextRetryAt: new Date(pawchiveCooldownUntil).toISOString(),
+            nextRetryAt: new Date(pawchiveScheduler.coolingUntil).toISOString(),
           });
         }
         return;
@@ -775,13 +878,13 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
         .getState()
         .downloadTasks.find((t) => t.gid === pendingGid);
       if (!current) {
-        aria2.invoke('aria2.remove', newGid).catch(() => undefined);
+        await removeAriaDownload(newGid).catch(() => undefined);
         return;
       }
       const updated: DownloadTask = {
         ...current,
         gid: newGid,
-        status: status?.status || AriaStatus.Active,
+        status: status?.status === AriaStatus.Complete ? AriaStatus.Active : status?.status || AriaStatus.Active,
         completeSize: status ? Number(status.completedLength) : 0,
         totalSize: status ? Number(status.totalLength) : Infinity,
         downloadSpeed: status ? Number(status.downloadSpeed) || 0 : 0,
@@ -792,7 +895,9 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
         updatedAt: Date.now(),
       };
       useDownloadStore.getState().replaceDownloadTask(pendingGid, updated);
-      if (updated.status === AriaStatus.Error) {
+      if (status?.status === AriaStatus.Complete) {
+        await useDownloadStore.getState().syncDownloadTaskStatus(newGid);
+      } else if (updated.status === AriaStatus.Error) {
         await handleTaskFailure(
           updated,
           updated.error || '未知原因',
@@ -816,6 +921,9 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
         useDownloadStore.getState().replaceDownloadTask(pendingGid, failedTask);
         await handleTaskFailure(failedTask, msg, undefined);
       }
+    } finally {
+      dispatchingPending.delete(pendingGid);
+      releaseSlot?.();
     }
   })();
 }
@@ -830,11 +938,10 @@ export interface DownloadStore {
   createDownloadTask: (params: CreateDownloadTaskParams) => Promise<void>;
   batchCreateDownloadTask: (
     paramsList: CreateDownloadTaskParams[],
+    batch?: DownloadBatch,
   ) => Promise<number>;
   pauseDownloadTask: (gid: string) => Promise<void>;
-  pauseAllDownloadTask: () => Promise<void>;
   unpauseDownloadTask: (gid: string) => Promise<void>;
-  unpauseAllDownloadTask: () => Promise<void>;
   removeDownloadTask: (gid: string) => Promise<void>;
   batchRemoveDownloadTasks: (gids: string[]) => Promise<void>;
   syncDownloadTaskStatus: (gid: string) => Promise<void>;
@@ -845,7 +952,6 @@ export interface DownloadStore {
   /** 加入一个非 aria2（MEGA）下载任务，直接进下载管理列表 */
   addExternalDownloadTask: (task: DownloadTask) => void;
   redownloadTask: (gid: string) => Promise<void>;
-  batchRedownloadTask: (gid: string[]) => Promise<void>;
   /** 停止某个失败任务的自动重试（保留在错误列表，可手动重新下载） */
   stopAutoRetryTask: (gid: string) => void;
 
@@ -859,6 +965,27 @@ export interface DownloadStore {
   updateCreationTask: (task: CreationTask) => void;
 }
 
+// 一次替换所有匹配的本地占位项，避免每个文件都触发一次持久化快照。
+function changePending(gids: Set<string>, pause: boolean) {
+  const waiting: DownloadTask[] = [];
+  let changed = 0;
+  const now = Date.now();
+  const downloadTasks = useDownloadStore.getState().downloadTasks.map((task) => {
+    if (!gids.has(task.gid) || dispatchingPending.has(task.gid) ||
+        !task.gid.startsWith(PENDING_GID_PREFIX) || task.source !== 'pawchive' ||
+        task.status !== (pause ? AriaStatus.Waiting : AriaStatus.Paused)) return task;
+    changed++;
+    // 更换占位 gid 使原调度回调失效，继续时重新排队，不占用其他批次的槽位。
+    if (pause) return { ...task, gid: PENDING_GID_PREFIX + nanoid(), status: AriaStatus.Paused, updatedAt: now };
+    const next = { ...task, status: AriaStatus.Waiting, updatedAt: now };
+    waiting.push(next);
+    return next;
+  });
+  if (changed) useDownloadStore.setState({ downloadTasks });
+  for (const task of waiting) enqueueNewPawchiveTask(task.gid, task);
+  return gids.size - changed;
+}
+
 export const useDownloadStore = create<DownloadStore>((set, get) => ({
   currentTab: '',
   setCurrentTab: (tab) => set({ currentTab: tab }),
@@ -867,15 +994,17 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   setAutoSyncTaskIds: (ids) => set({ autoSyncTaskIds: ids }),
 
   downloadTasks: [],
-  createDownloadTask: (params) => withDownloadWrite(async () => {
-    const task = await prepareDownloadTask(params);
+  createDownloadTask: (params) => admitDownloads(async () => {
+    const task = await prepareDownloadTask({ ...params, batch: params.batch ?? newDownloadBatch() });
+    if (await skipPawchiveOutput(task, get().downloadTasks)) return;
 
     if (task.source === 'pawchive') {
-      if (pawchiveCooldownUntil > Date.now()) {
+      if (pawchiveScheduler.coolingUntil > Date.now()) {
         task.gid = `failed-${nanoid()}`;
         task.status = AriaStatus.Error;
         task.error = 'pawchive 限流冷却中，等待自动重试';
-        task.nextRetryAt = pawchiveCooldownUntil;
+        task.nextRetryAt = pawchiveScheduler.coolingUntil;
+        task.pawchiveWaitUntil = pawchiveScheduler.coolingUntil;
         task.autoRetryDisabled = false;
         set({ downloadTasks: get().downloadTasks.concat(task) });
         return;
@@ -962,14 +1091,16 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   addExternalDownloadTask: (task) => {
     set({ downloadTasks: get().downloadTasks.concat(task) });
   },
-  batchCreateDownloadTask: (paramsList) => withDownloadWrite(async () => {
+  batchCreateDownloadTask: (paramsList, batch = newDownloadBatch()) => admitDownloads(async () => {
     const tasks: DownloadTask[] = [];
+    const skipped: PawchiveSkipNotice[] = [];
     const settings = useSettingsStore.getState();
 
     for (const params of paramsList) {
-      const task = await prepareDownloadTask(params);
+      const task = await prepareDownloadTask({ ...params, batch });
+      if (task.source === 'pawchive' && await skipPawchiveOutput(task, get().downloadTasks.concat(tasks), undefined, skipped)) continue;
       // 跳过本地已存在的同名文件（sameFileSkip 设置开启时），避免重复下载
-      if (settings.download.sameFileSkip) {
+      if (task.source !== 'pawchive' && settings.download.sameFileSkip) {
         const filePath = await path.join(task.dir, task.fileName);
         if (await fs.exists(filePath)) {
           let size = 1;
@@ -989,6 +1120,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       tasks.push(task);
     }
 
+    announcePawchiveSkips(skipped);
     if (tasks.length === 0) {
       return 0;
     }
@@ -1020,11 +1152,12 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
 
     // pawchive：不要一次性提交，按 ≥1.2s 间隔串行入队；若正处于限流冷却则直接进失败重试列表
     for (const task of pawTasks) {
-      if (pawchiveCooldownUntil > Date.now()) {
+      if (pawchiveScheduler.coolingUntil > Date.now()) {
         task.gid = `failed-${nanoid()}`;
         task.status = AriaStatus.Error;
         task.error = 'pawchive 限流冷却中，等待自动重试';
-        task.nextRetryAt = pawchiveCooldownUntil;
+        task.nextRetryAt = pawchiveScheduler.coolingUntil;
+        task.pawchiveWaitUntil = pawchiveScheduler.coolingUntil;
         task.autoRetryDisabled = false;
       } else {
         task.gid = `${PENDING_GID_PREFIX}${nanoid()}`;
@@ -1054,26 +1187,35 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   }),
   pauseDownloadTask: async (gid) => {
     const task = get().downloadTasks.find((t) => t.gid === gid);
-    if (
-      !task ||
-      task.isMega ||
-      task.status === AriaStatus.Error ||
-      gid.startsWith(PENDING_GID_PREFIX)
-    ) {
+    if (!task || task.isMega || !['waiting', 'active'].includes(task.status)) return;
+    if (gid.startsWith(PENDING_GID_PREFIX)) {
+      if (changePending(new Set([gid]), true)) throw new Error('任务提交中，请稍后再暂停');
       return;
     }
     await aria2.invoke('aria2.pause', gid);
   },
-  pauseAllDownloadTask: async () => {
-    await aria2.invoke('aria2.pauseAll');
-  },
   unpauseDownloadTask: async (gid) => {
     const task = get().downloadTasks.find((t) => t.gid === gid);
-    if (task?.isMega) return;
+    if (!task || task.isMega || task.status !== AriaStatus.Paused) return;
+    if (task.source === 'pawchive' && gid.startsWith(PENDING_GID_PREFIX)) {
+      changePending(new Set([gid]), false);
+      return;
+    }
+    if (task.source === 'pawchive') {
+      const release = await pawchiveScheduler.acquire(() =>
+        get().downloadTasks.some((item) => item.gid === gid && item.status === AriaStatus.Paused),
+      );
+      if (!release) throw new Error('站点冷却中或任务状态已改变');
+      try {
+        await aria2.invoke('aria2.unpause', gid);
+        get().updateDownloadTask({ ...task, status: AriaStatus.Waiting });
+        await get().syncDownloadTaskStatus(gid);
+      } finally {
+        release();
+      }
+      return;
+    }
     await aria2.invoke('aria2.unpause', gid);
-  },
-  unpauseAllDownloadTask: async () => {
-    await aria2.invoke('aria2.unpauseAll');
   },
   removeDownloadTask: async (gid) => {
     const task = get().downloadTasks.find((t) => t.gid === gid);
@@ -1084,9 +1226,10 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       !gid.startsWith(PENDING_GID_PREFIX) &&
       aria2.ready
     ) {
-      aria2.invoke('aria2.remove', gid).catch((err) => {
-        log().warn('Remove aria2 task failed', { gid, err });
-      });
+      const removal = task.source === 'pawchive' ? removeAriaDownload(gid) : aria2.invoke('aria2.remove', gid);
+      if (task.source === 'pawchive' && task.status !== AriaStatus.Complete &&
+          task.status !== AriaStatus.Removed) await removal;
+      else void removal.catch((err) => log().warn('Remove aria2 task failed', { gid, err }));
     }
     const state = get();
     set({
@@ -1099,36 +1242,38 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     });
   },
   batchRemoveDownloadTasks: async (gids) => {
-    const tasks = get().downloadTasks;
-    const liveGids = gids.filter((gid) => {
-      const t = tasks.find((x) => x.gid === gid);
-      return (
-        t &&
-        !t.isMega &&
-        t.status !== AriaStatus.Error &&
-        !gid.startsWith(PENDING_GID_PREFIX)
-      );
-    });
-    if (liveGids.length > 0 && aria2.ready) {
-      aria2
-        .batchInvoke(
-          liveGids.map((gid) => ({
-            methodName: 'aria2.remove',
-            params: [gid],
-          })),
-        )
-        .catch((err) => {
-          log().error({ gids: liveGids, err });
-        });
+    const chosen = new Set(gids);
+    const local = new Set<string>();
+    const pawchive: string[] = [];
+    const live: string[] = [];
+    for (const task of get().downloadTasks) {
+      if (!chosen.has(task.gid)) continue;
+      if (task.isMega || task.gid.startsWith(PENDING_GID_PREFIX) ||
+          task.status === AriaStatus.Error || task.status === AriaStatus.Complete) {
+        local.add(task.gid);
+      } else if (task.source === 'pawchive') pawchive.push(task.gid);
+      else live.push(task.gid);
     }
-    set({
-      downloadTasks: R.filter((v: DownloadTask) => !gids.includes(v.gid))(
-        get().downloadTasks,
-      ),
-      autoSyncTaskIds: R.filter((v: string) => !gids.includes(v))(
-        get().autoSyncTaskIds,
-      ),
-    });
+    const forget = (ids: Set<string>) => {
+      if (!ids.size) return;
+      set({
+        downloadTasks: get().downloadTasks.filter(t => !ids.has(t.gid)),
+        autoSyncTaskIds: get().autoSyncTaskIds.filter(id => !ids.has(id)),
+      });
+    };
+    // 先撤下未派发的占位项。引擎拒绝移除的任务保留在列表中。
+    forget(local);
+    if (!live.length && !pawchive.length) return;
+    if (!aria2.ready) throw new Error('下载引擎未就绪');
+    const removed = await Promise.allSettled(pawchive.map(gid => get().removeDownloadTask(gid)));
+    let failed = removed.some(result => result.status === 'rejected');
+    if (live.length) {
+      const results = await aria2.batchInvoke(live.map(gid => ({ methodName: 'aria2.remove', params: [gid] })));
+      const accepted = new Set(live.filter((gid, index) => results[index]?.[0] === gid));
+      forget(accepted);
+      failed ||= accepted.size !== live.length;
+    }
+    if (failed) throw new Error('部分任务未能移除');
   },
   redownloadTask: async (gid) => {
     const store = get();
@@ -1140,7 +1285,8 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     if (oldTask.isMega) {
       await store.removeDownloadTask(oldTask.gid);
       const { downloadMegaLink } = await import('../services/mega');
-      void downloadMegaLink(oldTask.downloadUrl, oldTask.post, oldTask.dir);
+      void downloadMegaLink(oldTask.downloadUrl, oldTask.post, oldTask.dir, oldTask.batch)
+        .catch((err) => log().warn('MEGA 重试失败', err));
       return;
     }
     // 失败任务（含重启后恢复的失败任务）：走重试队列，保留/重置重试次数
@@ -1155,20 +1301,12 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     }
     await store.removeDownloadTask(oldTask.gid);
     await store.createDownloadTask({
+      batch: oldTask.batch,
+      subscriptionId: oldTask.subscriptionId,
       source: oldTask.source,
       post: oldTask.post,
       media: oldTask.media,
     });
-  },
-  batchRedownloadTask: async (gids) => {
-    const store = get();
-    const oldTasks = store.downloadTasks.filter((t) => gids.includes(t.gid));
-    if (oldTasks.length === 0) {
-      throw new Error('找不到旧的下载任务');
-    }
-    for (const t of oldTasks) {
-      await get().redownloadTask(t.gid);
-    }
   },
   stopAutoRetryTask: (gid) => {
     const task = get().downloadTasks.find((t) => t.gid === gid);
@@ -1197,6 +1335,8 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     const task = downloadTasks[index];
     const now = Date.now();
     const status = await aria2.tellStatus(gid);
+    const latest = get().downloadTasks.find((item) => item.gid === gid);
+    if (!latest || (status.status === AriaStatus.Complete && latest.status === AriaStatus.Complete)) return;
 
     if (status.status === 'error') {
       const rawError = status.errorMessage || '未知原因';
@@ -1221,26 +1361,58 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       );
     } else {
       const newTask = await mergeAriaStatusToDownloadTask(status, task);
-      updateDownloadTask(newTask, now);
+      const needsPawchiveValidation = task.source === 'pawchive' && newTask.status === AriaStatus.Complete;
+      if (!needsPawchiveValidation) updateDownloadTask(newTask, now);
 
       // 任务首次完成时触发，供订阅统计与下载历史记录使用
       if (status.status === 'complete' && task.status !== 'complete') {
         // 源文件为空（0 字节，站点本身损坏的图）→ 当失败处理，删掉空文件，避免留一堆 0 字节
         const fp = await path.join(newTask.dir, newTask.fileName);
-        const sz = await invoke<number>('file_size', { path: fp }).catch(
-          () => 0,
-        );
-        if (sz === 0) {
-          await fs.removeFile(fp).catch(() => undefined);
+        let completionError: string | undefined;
+        if (task.source === 'pawchive') {
+          if (validatingPawchiveGids.has(gid)) return;
+          validatingPawchiveGids.add(gid);
+          const size = newTask.totalSize;
+          const expectedBytes = Number.isSafeInteger(size) && size > 0 ? size : undefined;
+          try {
+            await finishPawchiveTransfer(gid);
+            if (task.pawchiveTempName) {
+              await invoke('publish_pawchive_file', {
+                dir: task.dir,
+                stagingName: task.pawchiveTempName,
+                fileName: task.fileName,
+                expectedBytes,
+              });
+              newTask.pawchiveTempName = undefined;
+            } else {
+              await invoke('verify_pawchive_file', { path: fp, expectedBytes });
+            }
+          } catch (error) {
+            completionError = 'Pawchive 文件校验失败：' + getErrorMessage(error);
+          } finally {
+            validatingPawchiveGids.delete(gid);
+          }
+          if (!get().downloadTasks.some((item) => item.gid === gid)) return;
+          if (!completionError) updateDownloadTask(newTask, now);
+        } else {
+          const sz = await invoke<number>('file_size', { path: fp }).catch(() => undefined);
+          if (sz === 0) {
+            await fs.removeFile(fp).catch(() => undefined);
+            completionError = '源文件为空（0 字节，站点图已损坏）';
+          } else if (sz === undefined) {
+            completionError = '无法核验下载文件大小，已保留文件';
+          }
+        }
+        if (completionError) {
           await handleTaskFailure(
             {
               ...newTask,
               status: AriaStatus.Error,
               completeSize: 0,
-              error: '源文件为空（0 字节，站点图已损坏）',
+              error: completionError,
               updatedAt: Date.now(),
             },
-            '源文件为空（0 字节，站点图已损坏）',
+            completionError,
             undefined,
           );
           return;
@@ -1310,9 +1482,46 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   },
 }));
 
+/** 对点击时选中的队列项执行操作。确认期间新加入的任务不在范围内。 */
+export async function runQueueAction(action: QueueAction, selection: DownloadTask[]) {
+  const store = useDownloadStore.getState;
+  let failed = 0;
+  const chosen = new Map(selection.map((task) => [task.gid, task]));
+  const eligible = (task: DownloadTask) => {
+    const before = chosen.get(task.gid);
+    return before && stillSelected(before, task, action) && !retryingTaskGids.has(task.gid);
+  };
+  const targets = store().downloadTasks.filter(eligible);
+  let skipped = chosen.size - targets.length;
+  if (action === 'remove') {
+    await store().batchRemoveDownloadTasks(targets.map((task) => task.gid));
+    return { skipped, failed };
+  }
+  // 先处理本地排队项，不让它们在等待其他 RPC 时开始下载。
+  const pending = new Set(targets.filter(t => t.gid.startsWith(PENDING_GID_PREFIX)).map(t => t.gid));
+  if (pending.size && action !== 'retry') skipped += changePending(pending, action === 'pause');
+  for (const task of targets) {
+    if (pending.has(task.gid) && action !== 'retry') continue;
+    const current = store().downloadTasks.find((t) => t.gid === task.gid);
+    if (!current || !eligible(current) || dispatchingPending.has(task.gid)) {
+      skipped++;
+      continue;
+    }
+    try {
+      if (action === 'pause') await store().pauseDownloadTask(task.gid);
+      else if (action === 'resume') await store().unpauseDownloadTask(task.gid);
+      else await store().redownloadTask(task.gid);
+    } catch {
+      failed++;
+    }
+  }
+  return { skipped, failed };
+}
+
 async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
   log().info('Run creation task', task);
   const { filter, creator, source } = task;
+  const batch = newDownloadBatch(task.id);
 
   const { batchCreateDownloadTask, updateCreationTask } =
     useDownloadStore.getState();
@@ -1320,6 +1529,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
 
   let completeCount = 0;
   let skipCount = 0;
+  let dateSkippedCount = 0;
 
   let now = dayjs();
   const since = filter.dateRange?.[0] || dayjs.unix(0);
@@ -1358,7 +1568,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
         const r = await fetchPage(cursor);
         if (task.note) {
           task.note = undefined;
-          updateCreationTask({ ...task, completeCount, skipCount });
+          updateCreationTask({ ...task, completeCount, skipCount, dateSkippedCount });
         }
         return r;
       } catch (err: unknown) {
@@ -1375,7 +1585,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
             1,
             Math.round(waitMs / 60000),
           )} 分钟后自动继续`;
-          updateCreationTask({ ...task, completeCount, skipCount, note });
+          updateCreationTask({ ...task, completeCount, skipCount, dateSkippedCount, note });
           await new Promise((r) => setTimeout(r, waitMs));
           continue;
         }
@@ -1415,6 +1625,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
 
     const filteredCount = getMediaCounts(posts) - getMediaCounts(filteredPosts);
     skipCount += filteredCount;
+    dateSkippedCount += filteredCount;
     log().info('FilteredPosts', filteredPosts);
 
     if (filteredPosts.length === 0) {
@@ -1422,6 +1633,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
         ...task,
         completeCount,
         skipCount,
+        dateSkippedCount,
       });
       continue;
     }
@@ -1430,7 +1642,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
     // 动态 import：mega 服务依赖本模块（prepareArchiverPostDir），避免静态环形依赖
     if (source === 'pawchive') {
       const { enqueueMegaDownloads } = await import('../services/mega');
-      enqueueMegaDownloads(filteredPosts);
+      enqueueMegaDownloads(filteredPosts, batch);
     }
 
     const paramsList: CreateDownloadTaskParams[] = [];
@@ -1461,7 +1673,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
         log().info('Prepared download task', prepared);
         const filePath = await path.join(prepared.dir, prepared.fileName);
         log().info('Resolved file path', filePath);
-        if (settings.download.sameFileSkip && (await fs.exists(filePath))) {
+        if (source !== 'pawchive' && settings.download.sameFileSkip && (await fs.exists(filePath))) {
           skipCount++;
           log().info('Skip because sameFileSkip', media);
           continue;
@@ -1481,13 +1693,16 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
         ...task,
         completeCount,
         skipCount,
+        dateSkippedCount,
       });
       continue;
     }
 
+    if (abortSignal.aborted) return;
     if (paramsList.length > 0) {
-      await batchCreateDownloadTask(paramsList);
-      completeCount += paramsList.length;
+      const added = await batchCreateDownloadTask(paramsList, batch);
+      completeCount += added;
+      skipCount += paramsList.length - added;
     }
 
     if (ugoiraItems.length > 0) {
@@ -1509,6 +1724,7 @@ async function runCreationTask(task: CreationTask, abortSignal: AbortSignal) {
       ...task,
       completeCount,
       skipCount,
+      dateSkippedCount,
     });
 
     if (abortSignal.aborted) break;
@@ -1637,6 +1853,12 @@ async function scheduleAutoSyncTasks() {
         if (!st) return oldTask;
         // 已进入失败重试队列的任务不要被轮询覆盖重试计划
         if (oldTask.status === AriaStatus.Error) return oldTask;
+        if (oldTask.source === 'pawchive' && oldTask.status === AriaStatus.Complete) return oldTask;
+        if (oldTask.source === 'pawchive' && st.status === AriaStatus.Complete &&
+            oldTask.status !== AriaStatus.Complete) {
+          await useDownloadStore.getState().syncDownloadTaskStatus(oldTask.gid);
+          return useDownloadStore.getState().downloadTasks.find((item) => item.gid === oldTask.gid) ?? oldTask;
+        }
         if (st.status === AriaStatus.Error) {
           const rawError = st.errorMessage || '未知原因';
           const code =
@@ -1698,8 +1920,16 @@ function startFailedRetryLoop() {
         let otherTried = 0;
         for (const t of candidates) {
           if (t.source === 'pawchive') {
-            if (pawTried >= 1 || Date.now() < pawchiveCooldownUntil) continue;
+            if (pawTried >= 1 || pawchiveAutoRetryPending ||
+                now < Math.max(pawchiveScheduler.coolingUntil, nextPawchiveAutoRetryAt))
+              continue;
             pawTried++;
+            nextPawchiveAutoRetryAt = now + PAWCHIVE_AUTO_RETRY_SPACING_MS;
+            pawchiveAutoRetryPending = true;
+            void retryFailedTask(t.gid)
+              .catch((err) => log().warn('Auto retry failed', { gid: t.gid, err }))
+              .finally(() => { pawchiveAutoRetryPending = false; });
+            continue;
           } else {
             if (otherTried >= 2) continue;
             otherTried++;
@@ -1717,25 +1947,54 @@ function startFailedRetryLoop() {
   window.setTimeout(tick, 5000);
 }
 
+export function readPawchiveCooldown(): number | undefined {
+  const deadline = pawchiveScheduler.coolingUntil;
+  return deadline > Date.now() ? deadline : undefined;
+}
+
+export async function runPawchiveProbe<T extends { status: number; cooldownUntil?: number }>(
+  gid: string,
+  probe: () => Promise<T>,
+): Promise<T | undefined> {
+  const release = pawchiveScheduler.tryAcquire();
+  if (!release) return;
+  try {
+    const response = await probe();
+    if (response.status === 429 && response.cooldownUntil !== undefined) {
+      pawchiveScheduler.deferUntil(response.cooldownUntil);
+      const store = useDownloadStore.getState();
+      const task = store.downloadTasks.find((item) => item.gid === gid && item.status === AriaStatus.Error);
+      if (task) {
+        store.replaceDownloadTask(gid, {
+          ...task,
+          pawchiveRateLimitUntil: pawchiveScheduler.coolingUntil,
+          nextRetryAt: task.autoRetryDisabled ? task.nextRetryAt :
+            Math.max(task.nextRetryAt ?? 0, pawchiveScheduler.coolingUntil),
+        });
+      }
+    }
+    return response;
+  } finally {
+    pawchiveScheduler.finishProbe(release);
+  }
+}
+
 /** 启动时调用：恢复上次的失败下载任务并开启后台自动重试 */
 export async function loadPersistedFailedTasks(): Promise<void> {
   if (failedTasksLoaded) return;
   const loaded = await loadFailedDownloadTasks();
   const existing = useDownloadStore.getState().downloadTasks;
   const have = new Set(existing.map((t) => t.gid));
-  const extra = loaded.filter((t) => !have.has(t.gid));
+  const extra = loaded.filter((t) => !have.has(t.gid)).map(recoverPawchiveRetry);
   // 恢复 pawchive 全局限流冷却：避免重启后后台新任务或重试立刻撞限流
   const loadedNow = Date.now();
   const restoredCooldown = extra
-    .filter(
-      (t) =>
-        t.source === 'pawchive' &&
-        /限流|反爬|冷却/.test(t.error || '') &&
-        (t.nextRetryAt ?? 0) > loadedNow,
+    .filter((t) => t.source === 'pawchive' &&
+      Math.max(t.pawchiveRateLimitUntil ?? 0, t.pawchiveWaitUntil ?? 0) > loadedNow,
     )
-    .reduce((max, t) => Math.max(max, t.nextRetryAt ?? 0), 0);
+    .reduce((max, t) => Math.max(max, t.pawchiveRateLimitUntil ?? 0, t.pawchiveWaitUntil ?? 0), 0);
   if (restoredCooldown > 0) {
-    pawchiveCooldownUntil = Math.max(pawchiveCooldownUntil, restoredCooldown);
+    pawchiveScheduler.deferUntil(restoredCooldown);
   }
   if (extra.length > 0) {
     // 启动时积压的 pawchive 失败任务错峰重试，避免重启后一拥而上再次触发限流
@@ -1764,6 +2023,12 @@ export async function loadPersistedFailedTasks(): Promise<void> {
 }
 
 useDownloadStore.subscribe((state, prev) => {
+  if (state.downloadTasks !== prev.downloadTasks) {
+    pawchiveScheduler.observeBusy(state.downloadTasks.some((task) =>
+      task.source === 'pawchive' && !task.gid.startsWith(PENDING_GID_PREFIX) &&
+      (task.status === AriaStatus.Waiting || task.status === AriaStatus.Active),
+    ));
+  }
   if (!failedTasksLoaded) return;
   if (state.downloadTasks !== prev.downloadTasks) {
     schedulePersistFailedTasks(state.downloadTasks);

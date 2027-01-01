@@ -1,10 +1,7 @@
 /* eslint-disable react/prop-types */
-import React, { useEffect, useRef, useState } from 'react';
-import { request } from '../../ipc/network';
-import { BlobCache } from '../../utils/blob-cache';
-
-/** 有上限的 blob 缓存：同一 URL 只拉一次，超限淘汰并释放 */
-const blobCache = new BlobCache();
+import React from 'react';
+import { useNearViewport } from '../../hooks/useNearViewport';
+import { useRemoteImage } from '../../hooks/useRemoteImage';
 
 interface RemoteThumbProps {
   src?: string;
@@ -20,62 +17,11 @@ interface RemoteThumbProps {
  */
 export const RemoteThumb: React.FC<RemoteThumbProps> = React.memo(
   ({ src, alt, className, placeholderClassName }) => {
-    const containerRef = useRef<HTMLDivElement>(null);
-    const [visible, setVisible] = useState(false);
-    const [blobUrl, setBlobUrl] = useState<string | undefined>(() =>
-      src ? blobCache.get(src) : undefined,
-    );
-    const [failed, setFailed] = useState(false);
-
-    // 进入视口才拉取
-    useEffect(() => {
-      const el = containerRef.current;
-      if (!el || !src) return;
-      const obs = new IntersectionObserver(
-        (entries) => {
-          if (entries[0].isIntersecting) {
-            setVisible(true);
-            obs.disconnect();
-          }
-        },
-        { rootMargin: '300px' },
-      );
-      obs.observe(el);
-      return () => obs.disconnect();
-    }, [src]);
-
-    // 拉图转 blob
-    useEffect(() => {
-      if (!visible || !src || failed) return;
-      const cached = blobCache.get(src);
-      if (cached) {
-        setBlobUrl(cached);
-        return;
-      }
-      let cancelled = false;
-      (async () => {
-        try {
-          const res = await request({
-            method: 'GET',
-            url: src,
-            responseType: 'binary',
-            bypassProxy: false,
-            maxRetry: 1,
-          });
-          const bytes = res.body as number[];
-          const blob = new Blob([new Uint8Array(bytes)]);
-          const url = URL.createObjectURL(blob);
-          blobCache.set(src, url);
-          if (!cancelled) setBlobUrl(url);
-        } catch (err) {
-          log.warn('RemoteThumb failed', src, err);
-          if (!cancelled) setFailed(true);
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }, [visible, src, failed]);
+    const [containerRef, near] = useNearViewport<HTMLDivElement>();
+    const { src: blobUrl, failed } = useRemoteImage(src, {
+      enabled: near,
+      fallbackToUrl: false,
+    });
 
     const placeholder = (
       <div
@@ -90,7 +36,7 @@ export const RemoteThumb: React.FC<RemoteThumbProps> = React.memo(
     return (
       <div ref={containerRef} className="w-full h-full">
         {blobUrl ? (
-          <img src={blobUrl} alt={alt} loading="lazy" className={className} />
+          <img src={blobUrl} alt={alt} loading="lazy" decoding="async" className={className} />
         ) : (
           placeholder
         )}

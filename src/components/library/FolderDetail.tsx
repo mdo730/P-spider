@@ -28,14 +28,18 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { deleteLibraryFiles } from '../../services/library-actions';
 import {
   clearLibraryVisualTags,
   collectImagesUnderFolders,
-  readLibraryVisualTags,
+  getLibraryVisualRevision,
+  readLibraryVisualKeys,
+  subscribeLibraryVisualChanges,
 } from '../../services/library-visual';
-import { effectiveItems, VisualRecord } from '../../services/vision-core';
+import { useLibraryVisualRecord } from '../../hooks/useLibraryVisualRecord';
+import { VisualRecord } from '../../services/vision-core';
 import {
   DownloadHistoryRecord,
   getHistoryByPaths,
@@ -69,6 +73,7 @@ import { VisualTagEditor } from './VisualTagEditor';
 
 interface Props {
   dir: string;
+  contentVersion?: number;
   /** 库根 id（分类/封面按根隔离） */
   rootId: string;
   /** 库根绝对路径（平台段用） */
@@ -107,6 +112,7 @@ import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
 
 export const FolderDetail: React.FC<Props> = ({
   dir,
+  contentVersion,
   rootId,
   rootPath,
   isExternal,
@@ -119,7 +125,11 @@ export const FolderDetail: React.FC<Props> = ({
 }) => {
   const { message, modal } = App.useApp();
 
-  const [content, setContent] = useState<DirectoryContent | null>(null);
+  const [loadedDirectory, setLoadedDirectory] = useState<{
+    dir: string;
+    data: DirectoryContent;
+  } | null>(null);
+  const content = loadedDirectory?.dir === dir ? loadedDirectory.data : null;
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'flat' | 'folder'>('flat');
   const [folderSort, setFolderSort] = useState<FolderSortKey>('name-desc');
@@ -165,9 +175,10 @@ export const FolderDetail: React.FC<Props> = ({
   }, [rootFolderName, segPlatform]);
 
   // ---- WD14 视觉标签 ----
-  const [visualMap, setVisualMap] = useState<Map<string, VisualRecord>>(
-    new Map(),
-  );
+  const [visualResult, setVisualResult] = useState<{
+    dir: string;
+    tags: Awaited<ReturnType<typeof readLibraryVisualKeys>>;
+  }>();
   const [visionPanelOpen, setVisionPanelOpen] = useState(false);
   const [visualSelected, setVisualSelected] = useState<string[]>([]);
   const [visualRule, setVisualRule] = useState<'or' | 'and'>('or');
@@ -177,17 +188,23 @@ export const FolderDetail: React.FC<Props> = ({
   const visionProgress = useLibraryVisionStore((s) => s.progress);
   const visionVersion = useLibraryVisionStore((s) => s.version);
 
-  const reloadVisual = useCallback(() => {
-    readLibraryVisualTags()
-      .then(setVisualMap)
-      .catch(() => undefined);
-  }, []);
+  const visualRevision = useSyncExternalStore(subscribeLibraryVisualChanges, getLibraryVisualRevision);
+  const visualFileTags = useMemo(() => visualResult?.dir === dir
+    ? visualResult.tags
+    : { fileTags: new Map<string, Set<string>>(), meta: new Map<string, { cat: string; zh: string }>() },
+  [visualResult, dir]);
+  const visualPaths = useMemo(() => content ? Array.from(new Set([
+    ...content.files.map((file) => file.path),
+    ...content.rootFiles.map((file) => file.path),
+  ])) : [], [content]);
+
   useEffect(() => {
-    reloadVisual();
-  }, [reloadVisual]);
-  useEffect(() => {
-    reloadVisual();
-  }, [visionVersion, reloadVisual]);
+    const controller = new AbortController();
+    void readLibraryVisualKeys(visualPaths, controller.signal).then((tags) => {
+      if (!controller.signal.aborted) setVisualResult({ dir, tags });
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [dir, visualPaths, visionVersion, visualRevision]);
 
   // 加载联网溯源缓存（下载历史改为按当前文件夹路径查库，见 load）
   useEffect(() => {
@@ -213,7 +230,7 @@ export const FolderDetail: React.FC<Props> = ({
       // 已切到别的目录（快速连点/返回）时丢弃过期结果
       if (seq !== loadSeq.current) return data;
       // 先渲染内容，首屏缩略图立即开始挂载
-      setContent(data);
+      setLoadedDirectory({ dir, data });
       // 无子文件夹时只能是平铺；有子文件夹时保留用户当前选择
       if (data.folders.length === 0) {
         setViewMode('flat');
@@ -238,7 +255,7 @@ export const FolderDetail: React.FC<Props> = ({
       if (seq !== loadSeq.current) return;
       log.error(err);
       message.error(getErrorMessage(err) || '读取文件夹失败');
-      setContent(null);
+      setLoadedDirectory(null);
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -246,7 +263,9 @@ export const FolderDetail: React.FC<Props> = ({
 
   // 切换目录时重置视图 + 清空旧内容（避免慢加载期间残留上一个目录的数据）
   useEffect(() => {
-    setContent(null);
+    setLoadedDirectory(null);
+    setVisualResult(undefined);
+    setVisualEditPath(null);
     setHistoryMap(new Map());
     setViewMode('folder');
     setSelectMode(false);
@@ -255,8 +274,8 @@ export const FolderDetail: React.FC<Props> = ({
   }, [dir]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+  }, [load, contentVersion]);
 
   const hasFolders = (content?.folders.length || 0) > 0;
   const sortedFolders = useMemo(
@@ -317,22 +336,6 @@ export const FolderDetail: React.FC<Props> = ({
     () => sortFiles(content?.rootFiles || [], fileSort),
     [content, fileSort],
   );
-
-  // ---- 视觉标签：文件路径 → 命中标签集合 ----
-  const visualFileTags = useMemo(() => {
-    const fileTags = new Map<string, Set<string>>();
-    const meta = new Map<string, { cat: string; zh: string }>();
-    for (const [p, rec] of visualMap) {
-      const set = new Set<string>();
-      for (const it of effectiveItems(rec)) {
-        const key = `${it.cat}|${it.zh}`;
-        set.add(key);
-        if (!meta.has(key)) meta.set(key, { cat: it.cat, zh: it.zh });
-      }
-      if (set.size) fileTags.set(p, set);
-    }
-    return { fileTags, meta };
-  }, [visualMap]);
 
   const matchVisual = useCallback(
     (path: string) => {
@@ -402,12 +405,10 @@ export const FolderDetail: React.FC<Props> = ({
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     );
 
-  const handleVisualSaved = (rec: VisualRecord) =>
-    setVisualMap((m) => {
-      const n = new Map(m);
-      n.set(rec.postId, rec);
-      return n;
-    });
+  const editRecord = useLibraryVisualRecord(visualEditPath);
+  const handleVisualSaved = (rec: VisualRecord) => {
+    editRecord?.onSaved(rec);
+  };
 
   // 点侧栏标签 → 筛选当前目录（把该标签设为唯一筛选条件并展开筛选浮窗）
   const filterByVisualTag = (key: string) => {
@@ -434,7 +435,6 @@ export const FolderDetail: React.FC<Props> = ({
       cancelText: '取消',
       onOk: async () => {
         const n = await clearLibraryVisualTags([dir]);
-        reloadVisual();
         message.success(
           n > 0 ? `已清除 ${n} 条视觉标签` : '该文件夹没有视觉标签',
         );
@@ -602,7 +602,6 @@ export const FolderDetail: React.FC<Props> = ({
     });
   };
 
-  const editRecord = visualEditPath ? visualMap.get(visualEditPath) : undefined;
   const editLabel = visualEditPath
     ? visualEditPath.split(/[\\/]/).pop()
     : undefined;
@@ -717,7 +716,7 @@ export const FolderDetail: React.FC<Props> = ({
         rule={visualRule}
         onRuleChange={setVisualRule}
         onClear={() => setVisualSelected([])}
-        subtitle={`本文件夹 ${sortedFiles.filter((f) => visualMap.has(f.path)).length} 张`}
+        subtitle={`本文件夹 ${sortedFiles.filter((f) => visualFileTags.fileTags.has(f.path)).length} 张`}
         emptyText="还没有识别结果，先点「识别」"
       />
 
@@ -857,7 +856,7 @@ export const FolderDetail: React.FC<Props> = ({
                   coverFolderName={rootFolderName}
                   historyMap={historyMap}
                   traceMap={traceMap}
-                  visualMap={visualMap}
+                  recognizedPaths={visualFileTags.fileTags}
                   onEditVisual={(path) => setVisualEditPath(path)}
                   onVisualSaved={handleVisualSaved}
                   onFilterTag={filterByVisualTag}
@@ -876,7 +875,7 @@ export const FolderDetail: React.FC<Props> = ({
               coverFolderName={rootFolderName}
               historyMap={historyMap}
               traceMap={traceMap}
-              visualMap={visualMap}
+              recognizedPaths={visualFileTags.fileTags}
               onEditVisual={(path) => setVisualEditPath(path)}
               onVisualSaved={handleVisualSaved}
               onFilterTag={filterByVisualTag}
@@ -947,18 +946,12 @@ export const FolderDetail: React.FC<Props> = ({
       )}
 
       <VisualTagEditor
-        open={!!visualEditPath}
+        open={!!visualEditPath && !!editRecord}
         filePath={visualEditPath}
         fileLabel={editLabel}
-        record={editRecord}
+        record={editRecord?.record}
         onClose={() => setVisualEditPath(null)}
-        onSaved={(rec) =>
-          setVisualMap((m) => {
-            const n = new Map(m);
-            n.set(rec.postId, rec);
-            return n;
-          })
-        }
+        onSaved={handleVisualSaved}
       />
     </div>
   );

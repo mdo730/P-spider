@@ -2,7 +2,8 @@
 // 能稳定解析的（SauceNAO / iqdb / trace.moe）返回结构化条目；其余只返回“结果页 URL”交给浏览器。
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use tauri::Manager;
 use std::thread;
 use std::time::Duration;
 
@@ -62,21 +63,21 @@ pub fn current_pixiv_arg() -> Option<String> {
 
 /// 把路径通过控制端口转发给已在运行的实例
 pub fn forward_arg(path: &str) {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
     let _ = s.write_all(format!("IMGS\t{path}\n").as_bytes());
   }
 }
 
 /// 把 pixiv 授权回跳 URL 通过控制端口转发给已在运行的实例
 pub fn forward_pixiv_arg(url: &str) {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
     let _ = s.write_all(format!("PIXA\t{url}\n").as_bytes());
   }
 }
 
 /// 请求已运行实例把主窗口显示到前台（二次启动无参数时用，避免开出第二个窗口）
 pub fn forward_show() {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
     let _ = s.write_all(b"SHOW\n");
   }
 }
@@ -88,13 +89,55 @@ static PENDING_PIXIV: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// 已运行实例收到、待前端处理的「聚焦主窗口」请求（二次启动无参数时触发）
 static PENDING_SHOW: Mutex<bool> = Mutex::new(false);
 
+// 监听端口先于窗口建立。窗口就绪前只入队，前端注册监听后主动补取。
+static CONTROL_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub fn attach_control_window(app: tauri::AppHandle) {
+  let _ = CONTROL_APP.set(app);
+}
+
+fn enqueue_control(p: &str) -> &'static str {
+  if let Some(rest) = p.strip_prefix("PIXA\t") {
+    if let Ok(mut q) = PENDING_PIXIV.lock() {
+      q.push(rest.to_string());
+    }
+    "pending-pixiv"
+  } else if p == "SHOW" {
+    if let Ok(mut f) = PENDING_SHOW.lock() {
+      *f = true;
+    }
+    "pending-show"
+  } else {
+    if let Ok(mut q) = PENDING.lock() {
+      q.push(p.strip_prefix("IMGS\t").unwrap_or(p).to_string());
+    }
+    "pending-image"
+  }
+}
+
+#[test]
+fn control_queue_preserves_early_requests() {
+  assert_eq!(enqueue_control("IMGS\tfirst"), "pending-image");
+  assert_eq!(enqueue_control("second"), "pending-image");
+  assert_eq!(enqueue_control("PIXA\tcallback"), "pending-pixiv");
+  assert_eq!(enqueue_control("SHOW"), "pending-show");
+  enqueue_control("SHOW");
+  assert_eq!(take_pending_image_search().as_deref(), Some("first"));
+  assert_eq!(take_pending_image_search().as_deref(), Some("second"));
+  assert_eq!(take_pending_pixiv_auth().as_deref(), Some("callback"));
+  assert!(take_pending_show());
+  assert!(!take_pending_show());
+  assert!(take_pending_image_search().is_none());
+  assert!(take_pending_pixiv_auth().is_none());
+}
+
 /// 启动单实例控制监听（固定端口 6803）；返回是否为主实例。
 /// `retries`：端口被占用时的重试次数（每次间隔 150ms）。用于兼容 `app.restart()`
 /// 「先启动新进程、旧进程随后才退出」的竞态——此时短暂占用会很快释放，重试即可接管。
 pub fn start_control_listener(retries: u32) -> bool {
   let mut bound: Option<TcpListener> = None;
   for attempt in 0..=retries {
-    match TcpListener::bind("127.0.0.1:6803") {
+    match TcpListener::bind("127.0.0.1:21738") {
       Ok(listener) => {
         bound = Some(listener);
         break;
@@ -114,21 +157,10 @@ pub fn start_control_listener(retries: u32) -> bool {
         if p.is_empty() {
           continue;
         }
-        // 前缀区分：PIXA=像素授权回跳，IMGS=以图搜图，SHOW=聚焦主窗口
-        if let Some(rest) = p.strip_prefix("PIXA\t") {
-          if let Ok(mut q) = PENDING_PIXIV.lock() {
-            q.push(rest.to_string());
-          }
-        } else if let Some(rest) = p.strip_prefix("IMGS\t") {
-          if let Ok(mut q) = PENDING.lock() {
-            q.push(rest.to_string());
-          }
-        } else if p == "SHOW" {
-          if let Ok(mut f) = PENDING_SHOW.lock() {
-            *f = true;
-          }
-        } else if let Ok(mut q) = PENDING.lock() {
-          q.push(p.to_string());
+        let event = enqueue_control(p);
+        if let Some(app) = CONTROL_APP.get() {
+          // 仅提示队列有数据，不在事件里广播路径或授权码。
+          let _ = app.emit_to("main", event, ());
         }
       }
     }
@@ -164,6 +196,7 @@ pub fn take_pending_show() -> bool {
 /// 注册/移除 `pixiv://` 协议处理（HKCU，免管理员），用于浏览器登录后自动回传 code。
 #[tauri::command]
 pub fn set_pixiv_auth_scheme(enabled: bool) -> Result<bool, String> {
+  if cfg!(windows) { return Ok(enabled); }
   let hkcu = RegKey::predef(HKEY_CURRENT_USER);
   let base = r"Software\Classes\pixiv";
   if enabled {
@@ -195,6 +228,7 @@ pub fn set_pixiv_auth_scheme(enabled: bool) -> Result<bool, String> {
 /// 同时注册到 SystemFileAssociations\image 与各图片扩展名（webp/avif 等不被 image 感知类型覆盖）。
 #[tauri::command]
 pub fn set_image_search_explorer_menu(enabled: bool) -> Result<bool, String> {
+  if cfg!(windows) { return Ok(enabled); }
   let hkcu = RegKey::predef(HKEY_CURRENT_USER);
   const EXTS: [&str; 13] = [
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "jfif", "tif", "tiff", "heic", "jxl",

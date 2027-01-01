@@ -33,6 +33,9 @@ export const StatusText: React.FC<StatusTextProps> = React.memo(({ task }) => {
       } else if (autoRetryOff) {
         text = `⏸自动重试已暂停（设置中关闭，剩余 ${remaining} 次）：${task.error || '未知原因'}`;
         className = 'text-yellow-500';
+      } else if ((task.pawchiveWaitUntil ?? 0) > Date.now()) {
+        text = '⏳Pawchive 限流，等待恢复（' + dayjs(task.pawchiveWaitUntil).format('MM-DD HH:mm') + '）';
+        className = 'text-orange-500';
       } else if (task.nextRetryAt) {
         text = `⏳等待自动重试（剩余 ${remaining} 次，${dayjs(
           task.nextRetryAt,

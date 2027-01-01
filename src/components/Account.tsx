@@ -212,11 +212,14 @@ export const Account: React.FC = () => {
         confirmLoading={modalLoading}
         onCancel={() => setModalOpen(false)}
         open={modalOpen}
-        title="设置 Twitter 的 Cookie"
+        title="登录 X"
         okButtonProps={
           { 'data-guide': 'account-modal-submit' } as unknown as ButtonProps
         }
       >
+        <p className="mt-3 text-sm text-app-text-4">
+          登录后可在「探索 → X」查找作者。选择订阅后，更新会出现在「动态」。使用本地库可跳过登录。请勿分享 Cookie。
+        </p>
         <Form
           labelCol={{ span: 5 }}
           form={form}
@@ -236,6 +239,8 @@ export const Account: React.FC = () => {
           >
             <Input
               data-guide="account-modal-auth-token"
+              type="password"
+              autoComplete="off"
               placeholder="名称为 auth_token 的值"
             />
           </FormItem>
@@ -249,7 +254,7 @@ export const Account: React.FC = () => {
               },
             ]}
           >
-            <Input data-guide="account-modal-ct0" placeholder="名称为 ct0 的值" />
+            <Input data-guide="account-modal-ct0" type="password" autoComplete="off" placeholder="名称为 ct0 的值" />
           </FormItem>
         </Form>
         <p className="mt-2">

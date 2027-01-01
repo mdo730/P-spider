@@ -416,8 +416,8 @@ export interface RootSummaryProgress {
 export interface RootSummaryHandlers {
   /** 列出根目录一级文件夹后立即回调（可先渲染/清理旧缓存） */
   onListed?: (listed: LibraryRootFolder[]) => void;
-  /** 每完成一个一级文件夹汇总回调（渐进式更新 UI） */
-  onFolder?: (folder: LibraryRootFolder) => void;
+  /** 一批目录汇总完成后合并更新卡片。 */
+  onFolders?: (folders: LibraryRootFolder[]) => void;
   onProgress?: (progress: RootSummaryProgress) => void;
 }
 
@@ -465,8 +465,7 @@ export function writeRootSummaryCache(
 
 /**
  * 渐进式汇总根目录下一级文件夹（媒体数/封面/mtime/平台启发式）。
- * 桌面端：先快速列出文件夹，再并发 4 路调用 Rust `summarize_library_folder`，
- * 每个文件夹完成即回调 onFolder / onProgress，界面上卡片逐个更新、进度条实时推进。
+ * 桌面端先列出文件夹，再并行校验小批目录。每批合并更新摘要与进度。
  * 浏览器预览/命令不可用：退回旧版 fs.readDir 全量汇总。
  */
 export interface RootSummaryOptions {
@@ -474,7 +473,16 @@ export interface RootSummaryOptions {
   cached?: LibraryRootFolder[] | null;
   /** 手动「刷新」：忽略缓存强制全量重扫 */
   forceFull?: boolean;
+  /** 下载落盘等已知变更，按归一化后的一级目录名标识。 */
+  dirtyFolders?: ReadonlySet<string>;
 }
+
+type LibraryFolderCheckResult =
+  | { status: 'unchanged' | 'unavailable' }
+  | { status: 'scanned'; folder: LibraryRootFolder };
+
+const ROOT_CHECK_BATCH_SIZE = 16;
+const ROOT_CHECK_CONCURRENCY = 2;
 
 export async function summarizeLibraryRootProgressive(
   rootPath: string,
@@ -494,10 +502,9 @@ export async function summarizeLibraryRootProgressive(
   if (total === 0) return [];
 
   if (!isTauriEnv()) {
-    return summarizeFolders(base, true, (folder) => {
-      if (signal?.aborted) return;
-      handlers.onFolder?.(folder);
-    });
+    const summaries = await summarizeFolders(base, true);
+    if (!signal?.aborted) handlers.onFolders?.(summaries);
+    return summaries;
   }
 
   const cachedByPath = new Map<string, LibraryRootFolder>();
@@ -505,60 +512,59 @@ export async function summarizeLibraryRootProgressive(
     for (const folder of options.cached) cachedByPath.set(folder.path, folder);
   }
   const byPath = new Map<string, LibraryRootFolder>();
+  const batches: LibraryRootFolder[][] = [];
+  for (let i = 0; i < total; i += ROOT_CHECK_BATCH_SIZE)
+    batches.push(base.slice(i, i + ROOT_CHECK_BATCH_SIZE));
   let done = 0;
-  let lastProgressAt = 0;
-  // 进度回调节流：增量检查 231 个文件夹只需 stat，逐条 setState 会拖慢到 1 秒以上
-  const emitProgress = (current: string, force = false) => {
-    const now = performance.now();
-    if (!force && now - lastProgressAt < 80) return;
-    lastProgressAt = now;
-    handlers.onProgress?.({ done, total, current });
-  };
-  await mapLimit(base, 4, async (folder) => {
+  await mapLimit(batches, ROOT_CHECK_CONCURRENCY, async (batch) => {
     if (signal?.aborted) return;
-    const cached = cachedByPath.get(folder.path);
-    const expectedMtime = cached?.mtime ?? null;
+    const folders = batch.map((folder) => {
+      const cached = cachedByPath.get(folder.path);
+      // 一级目录的 mtime 只能证明平铺目录未变化。帖子目录里的增删
+      // 不一定会更新时间戳到一级目录，因此有子目录时汇总树。
+      const flatUnchangedCandidate = cached?.platform === 'twitter' &&
+        !options.dirtyFolders?.has(folder.name.toLowerCase());
+      return {
+        dir: folder.path,
+        expectedMtime: flatUnchangedCandidate ? cached.mtime ?? null : null,
+      };
+    });
+    let results: LibraryFolderCheckResult[];
     try {
-      const summary = await invoke<LibraryRootFolder | null>(
-        'summarize_library_folder',
-        { dir: folder.path, expectedMtime },
-      );
+      results = await invoke<LibraryFolderCheckResult[]>('check_library_folders', { folders });
+    } catch {
       if (signal?.aborted) return;
-      if (summary) {
-        const merged: LibraryRootFolder = {
-          ...folder,
-          ...summary,
-          name: folder.name || summary.name,
-          path: folder.path,
-        };
-        byPath.set(folder.path, merged);
-        handlers.onFolder?.(merged);
-      } else if (cached) {
-        // mtime 未变：Rust 端未做递归遍历，直接沿用上次摘要
-        byPath.set(folder.path, {
-          ...cached,
-          name: folder.name || cached.name,
-          path: folder.path,
-        });
-      }
-    } catch (err) {
-      log().warn('summarize_library_folder failed, fallback', folder.path, err);
-      try {
-        const summary = await summarizeFolder(folder.path, true);
-        if (summary && !signal?.aborted) {
-          const merged: LibraryRootFolder = { ...folder, ...summary };
-          byPath.set(folder.path, merged);
-          handlers.onFolder?.(merged);
+      results = await mapLimit(batch, 2, async (entry): Promise<LibraryFolderCheckResult> => {
+        if (signal?.aborted) return { status: 'unavailable' };
+        const fallback = await summarizeFolder(entry.path, true);
+        return fallback
+          ? { status: 'scanned', folder: { ...entry, ...fallback } }
+          : { status: 'unavailable' };
+      });
+    }
+    if (signal?.aborted) return;
+    const changed: LibraryRootFolder[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      const entry = batch[i];
+      const result = results[i];
+      const old = cachedByPath.get(entry.path);
+      if (result?.status === 'unchanged' && old) {
+        byPath.set(entry.path, old);
+      } else if (result?.status === 'scanned') {
+        const summary = { ...result.folder, name: entry.name, path: entry.path };
+        if (old && old.name === summary.name && old.mtime === summary.mtime &&
+            old.coverPath === summary.coverPath && old.coverKind === summary.coverKind &&
+            old.mediaCount === summary.mediaCount && old.platform === summary.platform) {
+          byPath.set(entry.path, old);
+        } else {
+          byPath.set(entry.path, summary);
+          changed.push(summary);
         }
-      } catch {
-        // 单个文件夹失败不影响其它
-      }
-    } finally {
-      done += 1;
-      if (!signal?.aborted) {
-        emitProgress(folder.name, done === total);
       }
     }
+    if (changed.length) handlers.onFolders?.(changed);
+    done += batch.length;
+    handlers.onProgress?.({ done, total, current: batch[batch.length - 1].name });
   });
 
   if (signal?.aborted) return [];

@@ -2644,7 +2644,7 @@ checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
 
 [[package]]
 name = "p-spider"
-version = "1.9.3"
+version = "2.0.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2652,6 +2652,7 @@ dependencies = [
  "clipboard-win 5.4.1",
  "ctr",
  "futures-util",
+ "httpdate",
  "image",
  "ort",
  "percent-encoding",

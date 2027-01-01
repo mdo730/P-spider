@@ -19,6 +19,7 @@ import React, {
   useState,
 } from 'react';
 import { deleteLibraryFiles } from '../../services/library-actions';
+import { useLibraryVisualRecord } from '../../hooks/useLibraryVisualRecord';
 import { VisualRecord } from '../../services/vision-core';
 import {
   DownloadHistoryRecord,
@@ -70,6 +71,7 @@ interface Props {
   traceMap?: Map<string, TracedRecord>;
   /** 视觉标签索引（文件路径 → 记录），用于卡片角标 + 右侧信息条标签管理 */
   visualMap?: Map<string, VisualRecord>;
+  recognizedPaths?: ReadonlyMap<string, Set<string>>;
   /** 右键「编辑视觉标签」回调 */
   onEditVisual?: (path: string) => void;
   /** 右侧信息条里增删视觉标签后回调（更新父级缓存） */
@@ -92,6 +94,7 @@ export const FileGrid: React.FC<Props> = ({
   historyMap,
   traceMap,
   visualMap,
+  recognizedPaths,
   onEditVisual,
   onVisualSaved,
   onFilterTag,
@@ -142,6 +145,10 @@ export const FileGrid: React.FC<Props> = ({
     : viewerOpen
       ? imageFiles[viewerIndex]
       : undefined;
+
+  const sidebarVisual = useLibraryVisualRecord(
+    recognizedPaths ? sidebarFile?.path : undefined,
+  );
 
   // 视频弹窗里左右切换：在「全部媒体」里前后移动；遇到图片则切到图片查看器
   const videoIndex = videoFile
@@ -435,7 +442,7 @@ export const FileGrid: React.FC<Props> = ({
             file={file}
             isSelected={selected.has(file.path)}
             selectMode={selectMode}
-            recognized={!!visualMap?.has(file.path)}
+            recognized={!!(recognizedPaths ?? visualMap)?.has(file.path)}
             buildMenu={buildMenu}
             onCardClick={handleCardClick}
           />
@@ -468,11 +475,11 @@ export const FileGrid: React.FC<Props> = ({
             setViewerOpen(false);
             setVideoFile(null);
           }}
-          visualFilePath={sidebarFile?.path}
+          visualFilePath={recognizedPaths ? sidebarVisual?.path : sidebarFile?.path}
           visualRecord={
-            sidebarFile ? visualMap?.get(sidebarFile.path) : undefined
+            sidebarVisual?.record ?? (sidebarFile ? visualMap?.get(sidebarFile.path) : undefined)
           }
-          onVisualSaved={onVisualSaved}
+          onVisualSaved={sidebarVisual?.onSaved ?? onVisualSaved}
           onFilterTag={
             onFilterTag
               ? (key) => {

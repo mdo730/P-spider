@@ -101,6 +101,8 @@ export interface Settings_V3 extends Settings_V2 {
     order?: string[];
     /** 仅显示图标（侧栏更窄） */
     iconOnly?: boolean;
+    /** 是否把订阅管理固定到侧栏的常用区域 */
+    subscriptionPinned?: boolean;
   };
   /** pixiv 登录（refresh_token 优先；cookie 可选兜底） */
   pixiv?: {

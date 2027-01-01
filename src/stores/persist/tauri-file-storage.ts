@@ -1,4 +1,4 @@
-import { fs, path } from '@tauri-apps/api';
+import { fs, invoke, path } from '@tauri-apps/api';
 import { PersistStorage } from 'zustand/middleware';
 
 async function writeJsonFile<T = any>(filePath: string, value: T) {
@@ -72,6 +72,10 @@ export function createTauriFileStorage<T>(): PersistStorage<T> | undefined {
       const next = prev
         .catch(() => undefined)
         .then(async () => {
+          if (name === 'moeyo-tags' || name === 'figmemo-tags') {
+            await invoke('write_site_json', { name, json: JSON.stringify(value, undefined, 2) });
+            return;
+          }
           const filePath = await resolveFilePath(name);
           await writeJsonFile(filePath, value);
         });

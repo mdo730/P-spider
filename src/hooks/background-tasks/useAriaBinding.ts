@@ -12,7 +12,9 @@ export function useAriaBinding() {
    */
   const proxyUrl = useResolvedProxyUrl();
   useEffect(() => {
-    aria2.updateProxy(proxyUrl);
+    void aria2.updateProxy(proxyUrl).catch(() => {
+      log.category('ARIA').warn('下载代理配置同步失败');
+    });
   }, [proxyUrl]);
 
   /**

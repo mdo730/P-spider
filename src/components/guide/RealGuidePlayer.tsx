@@ -84,7 +84,11 @@ export const RealGuidePlayer: React.FC = () => {
     if (step.route) {
       const route = ROUTES.find((r) => r.id === step.route);
       if (route && useRouteStore.getState().route?.id !== route.id) {
-        useRouteStore.getState().setRoute(route);
+        if (route.id === 'subscription' || route.id === 'download-management') {
+          useRouteStore.getState().openPanel(route.id);
+        } else {
+          useRouteStore.getState().setRoute(route);
+        }
       }
     }
     if (step.settingsTab) {

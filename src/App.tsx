@@ -1,6 +1,5 @@
 ﻿/* eslint-disable react/prop-types */
 import { CloseCircleFilled, LoadingOutlined } from '@ant-design/icons';
-import { useMount } from 'ahooks';
 import {
   Button,
   Checkbox,
@@ -10,7 +9,7 @@ import {
   theme as antdTheme,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent } from '@tauri-apps/api/window';
@@ -18,6 +17,10 @@ import { AgentSnapshotButton } from './components/AgentSnapshotButton';
 import { AgentImageDialog } from './components/AgentImageDialog';
 import type { SnapshotTarget } from './services/agent-snapshot';
 import { SideBar } from './components/SideBar';
+import { SiteNavigation } from './components/SiteNavigation';
+import { DownloadStatusBar } from './components/DownloadStatusBar';
+import { getSiteGroup } from './constants/navigation';
+import { useVisibleNavigationRoutes } from './hooks/useVisibleNavigationRoutes';
 import { UserGuide } from './components/UserGuide';
 import { Wd14TagDialog } from './components/Wd14TagDialog';
 import {
@@ -29,30 +32,63 @@ import {
 import { useBootstrap } from './hooks/useBootstrap';
 import { useAgentLiveBridge } from './hooks/useAgentLiveBridge';
 import { useRunBackgroundTasks } from './hooks/useRunBackgroundTasks';
-import { useAppStateStore } from './stores/app-state';
+import { useSitePageTransition } from './hooks/useSitePageTransition';
 import { useRouteStore } from './stores/route';
 import { useSettingsStore } from './stores/settings';
+import {
+  afterPaint,
+  observeLongTasks,
+  recordPerformance,
+  sampleRouteCommit,
+} from './utils/performance-samples';
 import { useEffectiveTheme } from './utils/theme';
+
+// 与页面一起提交，避免把异步分块的加载提示记为路由首帧。
+function RouteContent({ id, children }: React.PropsWithChildren<{ id?: string }>) {
+  useLayoutEffect(() => sampleRouteCommit(id), [id]);
+  return <div className="pspider-route-content px-4 sm:px-8">{children}</div>;
+}
+
+function SitePageLoading({ name }: { name?: string }) {
+  return (
+    <div role="status" className="pspider-site-skeleton px-4 sm:px-8">
+      <span className="sr-only">正在加载{name}…</span>
+      <div aria-hidden="true" className="space-y-4">
+        <div className="h-8 max-w-full rounded-md bg-app-surface-2" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          <div className="h-32 rounded-lg bg-app-surface-2" />
+          <div className="h-32 rounded-lg bg-app-surface-2" />
+          <div className="hidden h-32 rounded-lg bg-app-surface-2 lg:block" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const AppInternal: React.FC = () => {
   const currentRoute = useRouteStore((state) => state.route);
+  const displayedRoute = useSitePageTransition(currentRoute);
   const snapshotTarget = useRef<SnapshotTarget | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
   const sidebarIconOnly = useSettingsStore((s) => s.sidebar?.iconOnly === true);
+  const routes = useVisibleNavigationRoutes();
+  const siteGroup = getSiteGroup(currentRoute?.id);
+  const pendingSitePage = displayedRoute?.id !== currentRoute?.id;
   const [closeModalVisible, setCloseModalVisible] = useState(false);
   const [rememberChoice, setRememberChoice] = useState(false);
 
-  useMount(() => {
-    log.info('Settings', useSettingsStore.getState());
-    const appState = useAppStateStore.getState();
-    log.info('AppStates', {
-      ...appState,
-      cookieString: appState.cookieString ? '******' : '[empty]',
-    });
-  });
-
   useEffect(() => {
     snapshotTarget.current = null;
-  }, [currentRoute?.id]);
+  }, [displayedRoute?.id]);
+
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [displayedRoute?.id]);
+
+  useLayoutEffect(() => {
+    pageRef.current?.toggleAttribute('inert', pendingSitePage);
+  }, [pendingSitePage]);
 
   // 监听窗口关闭请求（Rust 侧拦截 CloseRequested 后发来）
   useEffect(() => {
@@ -100,34 +136,48 @@ const AppInternal: React.FC = () => {
   useAgentLiveBridge(snapshotTarget);
 
   return (
-    <div className="bg-app-bg w-full h-full overflow-auto">
-      <SideBar />
+    <div className="pspider-navigation-shell bg-app-bg w-full overflow-auto">
+      <SideBar routes={routes} />
       <main
-        className={`w-full overflow-auto transition-all ${
+        className={`w-full overflow-auto transition-all ${displayedRoute?.id === 'settings' ? 'h-full' : ''} ${
           sidebarIconOnly ? 'pl-14' : 'pl-52'
         }`}
-        key={currentRoute?.id}
+        ref={mainRef}
         aria-label={currentRoute?.name}
+        data-site-navigation={siteGroup ? 'true' : undefined}
         onClickCapture={(event) => {
-          if (!currentRoute || !(event.target instanceof Element)) return;
+          if (!displayedRoute || pendingSitePage || !(event.target instanceof Element)) return;
           const row = event.target.closest<HTMLElement>('[data-agent-snapshot-id]');
           const id = row?.dataset.agentSnapshotId;
           snapshotTarget.current = id
             ? {
-                page: currentRoute.id,
+                page: displayedRoute.id,
                 id,
                 tab: row?.closest('[role="tabpanel"]')?.getAttribute('aria-label') ?? undefined,
               }
             : null;
         }}
       >
-        <div className="px-10">{currentRoute?.element}</div>
+        <SiteNavigation key={siteGroup?.[0]} current={currentRoute ?? undefined} routes={routes} />
+        <div ref={pageRef} className="pspider-route-viewport" aria-busy={pendingSitePage || undefined}>
+          <React.Suspense key={displayedRoute?.id} fallback={siteGroup
+            ? <SitePageLoading name={displayedRoute?.name} />
+            : (
+              <div role="status" className="px-10 py-8 text-app-text-3">
+                <LoadingOutlined /> 正在加载{displayedRoute?.name}…
+              </div>
+            )
+          }>
+            <RouteContent id={displayedRoute?.id}>{displayedRoute?.element}</RouteContent>
+          </React.Suspense>
+        </div>
       </main>
 
-      <UserGuide />
-      {currentRoute && (
+      <DownloadStatusBar />
+      <UserGuide routes={routes} pageId={currentRoute?.id} />
+      {displayedRoute && (
         <AgentSnapshotButton
-          page={{ id: currentRoute.id, name: currentRoute.name }}
+          page={{ id: displayedRoute.id, name: displayedRoute.name }}
           target={snapshotTarget}
         />
       )}
@@ -166,6 +216,10 @@ const AppInternal: React.FC = () => {
 
 export const App: React.FC = () => {
   const { ready, error } = useBootstrap();
+  useEffect(observeLongTasks, []);
+  useEffect(() => {
+    if (ready) return afterPaint(() => recordPerformance('startup-paint-ms', performance.now()));
+  }, [ready]);
   // 超级旁观者：主色切换为 #D76998 作常驻提醒
   const spectator = useSettingsStore((s) => s.app?.spectator === true);
   const effectiveTheme = useEffectiveTheme();

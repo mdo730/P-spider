@@ -217,3 +217,154 @@ body.library-tweet-bar-open .library-video-wrap {
   contain-intrinsic-size: auto 200px;
 }
 
+.pspider-navigation-shell {
+  --pspider-footer-height: 52px;
+  --pspider-site-navigation-height: 64px;
+  --pspider-page-height: calc(100dvh - var(--pspider-footer-height));
+  height: var(--pspider-page-height);
+}
+
+.pspider-site-navigation {
+  height: var(--pspider-site-navigation-height);
+  padding-top: 10px;
+}
+
+.pspider-site-track {
+  --site-width: 6rem;
+  --site-height: 2.25rem;
+  --site-gap: .125rem;
+  --site-inset: 3px;
+  padding: var(--site-inset);
+  gap: var(--site-gap);
+  border-radius: 9999px;
+  background: rgb(var(--app-surface-2));
+  box-shadow: inset 0 0 0 1px rgb(var(--app-border-2) / .73);
+}
+
+.pspider-site-link {
+  width: var(--site-width);
+  height: var(--site-height);
+}
+
+.pspider-site-label {
+  transition: transform 150ms ease-out;
+}
+
+.pspider-site-link:active .pspider-site-label {
+  transform: scale(.95);
+}
+
+.pspider-site-link[aria-current='page'] {
+  color: rgb(var(--app-text-1));
+}
+
+.pspider-site-pill {
+  position: absolute;
+  inset: var(--site-inset) auto auto var(--site-inset);
+  width: var(--site-width);
+  height: var(--site-height);
+  border: 1px solid color-mix(in srgb, var(--ant-color-primary) 18%, rgb(var(--app-border-2)));
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ant-color-primary) 6%, rgb(var(--app-surface)));
+  box-shadow: 0 1px 3px rgb(0 0 0 / .12);
+  transform: translateX(calc(var(--site-active-index) * (var(--site-width) + var(--site-gap))));
+  pointer-events: none;
+  transition: transform 240ms cubic-bezier(.2, .8, .25, 1);
+}
+
+.pspider-site-pill-light {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ant-color-primary) 55%, transparent),
+    0 0 6px color-mix(in srgb, var(--ant-color-primary) 21%, transparent);
+  opacity: 0;
+}
+
+.pspider-site-pill-light[data-idle] {
+  animation: pspider-site-idle 8s ease-in-out infinite;
+}
+
+@keyframes pspider-site-idle {
+  0%, 30%, 49%, 100% { opacity: 0; }
+  39% { opacity: .64; }
+}
+
+.pspider-site-link:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: -2px;
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pspider-site-label,
+  .pspider-site-pill { transition: none; }
+  .pspider-site-link:active .pspider-site-label { transform: none; }
+  .pspider-site-pill-light[data-idle] { animation: none; }
+}
+
+.pspider-navigation-shell main[data-site-navigation='true'] .pspider-route-viewport {
+  --pspider-page-height: calc(100dvh - var(--pspider-footer-height) - var(--pspider-site-navigation-height));
+  min-height: var(--pspider-page-height);
+  background-color: rgb(var(--app-bg));
+}
+
+html[data-site-page-transition] {
+  view-transition-name: none;
+  --site-page-motion: 150ms;
+}
+
+html[data-site-page-transition='tab'] {
+  --site-page-motion: 120ms;
+}
+
+html[data-site-page-transition] .pspider-route-viewport {
+  view-transition-name: pspider-site-page;
+}
+
+html[data-site-page-transition]::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(pspider-site-page) {
+  animation-duration: var(--site-page-motion);
+}
+
+::view-transition-old(pspider-site-page) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(pspider-site-page) {
+  animation: pspider-site-page-in var(--site-page-motion) ease-out both;
+  mix-blend-mode: normal;
+}
+
+@keyframes pspider-site-page-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-site-page-transition] {
+    --site-page-motion: 0ms;
+  }
+}
+
+.pspider-route-content .h-screen {
+  height: var(--pspider-page-height);
+}
+
+.pspider-route-content .fixed.bottom-6 {
+  bottom: calc(var(--pspider-footer-height) + 1.5rem);
+}
+
+.pspider-route-content .fixed.bottom-24 {
+  bottom: calc(var(--pspider-footer-height) + 6rem);
+}
+
+.settings-search-target:focus {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 4px;
+  border-radius: 4px;
+}

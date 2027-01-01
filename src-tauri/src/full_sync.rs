@@ -12,10 +12,20 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
+pub(crate) mod portable;
+mod recovery;
+
+pub(crate) fn recover_interrupted_import() -> Result<(), String> {
+    let dir = app_dir();
+    if !dir.is_absolute() {
+        return Err("无法确认应用数据目录，跳过自动恢复。".into());
+    }
+    recovery::on_startup(&dir)
+}
 
 fn app_dir() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("p-spider")
+    PathBuf::from(base).join("p-spider-navigation-test")
 }
 
 /// 导出/导入白名单。app-state.json 故意不含：Cookie 只留本机。
@@ -41,7 +51,6 @@ const SYNC_FILES: &[&str] = &[
     "moeyo-state.json",
     "moeyo-favorites.json",
     "moeyo.jsonl",
-    "hpoi-auth.json",
     "hpoi-favorites.json",
     "pet.json",
     "timeline-feed.jsonl",
@@ -70,11 +79,133 @@ fn current_root(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("data");
-    let tmp = path.with_file_name(format!("{name}.tmp"));
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+// 只清理本次成功创建、尚未发布的文件，不能覆盖或删除已有的临时文件和备份。
+struct StagedFile {
+    path: PathBuf,
+    published: bool,
+}
+
+impl StagedFile {
+    fn write(path: PathBuf, mut data: impl Read) -> std::io::Result<Self> {
+        let mut file = fs::File::create_new(&path)?;
+        let staged = Self { path, published: false };
+        let result = std::io::copy(&mut data, &mut file).and_then(|_| file.sync_all());
+        drop(file);
+        result?;
+        Ok(staged)
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn replace_file(dir: &Path, name: &str, from: Option<&Path>) -> Result<(), String> {
+    if name == "downloads.jsonl" {
+        return crate::hist_db::replace_downloads(dir, from);
+    }
+    let target = dir.join(name);
+    match from {
+        Some(path) => fs::rename(path, target),
+        None => fs::remove_file(target),
+    }
+    .map_err(|e| format!("无法替换 {name}：{e}"))
+}
+
+fn publish_files(
+    dir: &Path,
+    pending: &[(String, Vec<u8>)],
+    stamp: u64,
+    has_maps: bool,
+    finish: impl FnOnce(Option<&str>) -> Result<(), String>,
+) -> Result<(), String> {
+    if pending.is_empty() && !has_maps {
+        return finish(None);
+    }
+    let token = has_maps.then(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        format!("{}-{}", std::process::id(), now.as_nanos())
+    });
+    let journal = recovery::begin(dir, pending, stamp, token.as_deref())?;
+    let result = publish_prepared(dir, pending, stamp, &journal, || {
+        finish(token.as_deref())?;
+        // 有映射时 SQLite 同事务回执决定提交结果。其余批次在保存撤销记录时提交。
+        if !has_maps {
+            recovery::commit(dir)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        return match recovery::clear(dir) {
+            Ok(()) => Err(error),
+            Err(e) => Err(format!("{error}。{e}")),
+        };
+    }
+    if has_maps {
+        recovery::commit(dir).map_err(|e| format!("导入已提交。{e}，请重启客户端。"))?;
+    }
+    Ok(())
+}
+
+fn publish_prepared(
+    dir: &Path,
+    pending: &[(String, Vec<u8>)],
+    stamp: u64,
+    journal: &recovery::Journal,
+    finish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut staged = Vec::with_capacity(pending.len());
+    for (name, bytes) in pending {
+        let tmp = StagedFile::write(recovery::temp_path(dir, name, stamp), bytes.as_slice())
+            .map_err(|e| format!("无法暂存 {name}，未替换原文件：{e}"))?;
+        let backup = match fs::File::open(dir.join(name)) {
+            Ok(original) => Some(
+                StagedFile::write(dir.join(format!("{name}.bak-import-{stamp}")), original)
+                    .map_err(|e| format!("无法备份 {name}，未替换原文件：{e}"))?,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("无法读取 {name}，未替换原文件：{e}")),
+        };
+        staged.push((name.as_str(), bytes.as_slice(), tmp, backup));
+    }
+
+    // 全部文件和备份写入成功后才开始替换。索引失效不能推迟到整批导入结束。
+    // 下载历史最后替换，减少失败时重建 SQLite 的机会。
+    staged.sort_by_key(|(name, ..)| *name == "downloads.jsonl");
+    let result = (|| {
+        for (name, _, tmp, backup) in &mut staged {
+            journal.verify_original(dir, name)?;
+            replace_file(dir, name, Some(&tmp.path))?;
+            tmp.published = true;
+            if let Some(backup) = backup {
+                backup.published = true;
+            }
+        }
+        finish()
+    })();
+    if let Err(error) = result {
+        let mut unresolved = Vec::new();
+        for (name, bytes, tmp, backup) in staged.iter().rev() {
+            if !tmp.published {
+                continue;
+            }
+            // 其他任务可能已经写入新内容。此时保留现状和原备份，不覆盖并发更新。
+            let original = backup.as_ref().map(|file| file.path.as_path());
+            if !fs::read(dir.join(name)).is_ok_and(|current| current == *bytes)
+                || replace_file(dir, name, original).is_err()
+            {
+                unresolved.push(*name);
+            }
+        }
+        if !unresolved.is_empty() {
+            return Err(format!("{error}。以下文件未能自动恢复：{}。请核对本机文件和 .bak-import-{stamp} 备份。", unresolved.join("、")));
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -121,8 +252,12 @@ fn ensure_array<'a>(value: &'a mut Value, keys: &[&str]) -> &'a mut Vec<Value> {
 
 #[tauri::command]
 pub fn export_all_data(dest: String) -> Result<Value, String> {
+    export_from(app_dir(), dest)
+}
+
+fn export_from(dir: PathBuf, dest: String) -> Result<Value, String> {
     use crate::library_merge::backup;
-    let dir = app_dir();
+    recovery::check_idle(&dir)?;
     let root = current_root(&dir);
 
     let file = fs::File::create(&dest).map_err(|e| format!("创建导出文件失败：{e}"))?;
@@ -136,11 +271,20 @@ pub fn export_all_data(dest: String) -> Result<Value, String> {
         if !path.is_file() {
             continue;
         }
-        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let settings = if *name == "settings.json" {
+            Some(portable::settings(&fs::read(&path).map_err(|e| e.to_string())?)?.0)
+        } else {
+            None
+        };
         zip.start_file((*name).to_string(), opts)
             .map_err(|e| e.to_string())?;
-        let mut f = fs::File::open(&path).map_err(|e| e.to_string())?;
-        std::io::copy(&mut f, &mut zip).map_err(|e| format!("写入 {name} 失败：{e}"))?;
+        let size = if let Some(data) = settings {
+            zip.write_all(&data).map_err(|e| e.to_string())?;
+            data.len() as u64
+        } else {
+            let mut f = fs::File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zip).map_err(|e| format!("写入 {name} 失败：{e}"))?
+        };
         included.push(json!({ "name": name, "size": size }));
     }
     if let Some(maps) = backup::read(&dir, &root)? {
@@ -157,6 +301,7 @@ pub fn export_all_data(dest: String) -> Result<Value, String> {
     let meta = json!({
         "format": 1,
         "kind": "p-spider-fulldata",
+        "portableSettings": 1,
         "exportedAt": now_ms(),
         "root": root,
         "files": included,
@@ -208,7 +353,17 @@ fn merge_jsonl(
     }
     let mut added = 0usize;
     let mut skipped = 0usize;
-    for line in incoming.split('\n').filter(|l| !l.trim().is_empty()) {
+    // Visual JSONL is append-only. Keep the last incoming revision of a file,
+    // while records already present on this machine retain priority.
+    let visual = path_field == Some("postId");
+    let lines = incoming.split('\n').filter(|l| !l.trim().is_empty());
+    let mut additions = Vec::new();
+    let ordered: Box<dyn Iterator<Item = &str>> = if visual {
+        Box::new(lines.rev())
+    } else {
+        Box::new(lines)
+    };
+    for line in ordered {
         let Ok(mut v) = serde_json::from_str::<Value>(line) else {
             skipped += 1;
             continue;
@@ -223,12 +378,14 @@ fn merge_jsonl(
             Some(k) if seen.contains(&k) => skipped += 1,
             Some(k) => {
                 seen.insert(k);
-                out.push(v.to_string());
+                additions.push(v.to_string());
                 added += 1;
             }
             None => skipped += 1,
         }
     }
+    if visual { additions.reverse(); }
+    out.extend(additions);
     (out.join("\n") + "\n", added, skipped)
 }
 
@@ -501,8 +658,36 @@ fn merge_generic_json(existing: &str, incoming: &str) -> (Vec<u8>, usize, bool) 
 
 #[tauri::command]
 pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
+    import_into(app_dir(), src, dry_run)
+}
+
+#[tauri::command]
+pub async fn preview_import_undo() -> Result<Option<recovery::UndoPreview>, String> {
+    tauri::async_runtime::spawn_blocking(|| recovery::preview(&app_dir()))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn request_import_undo(batch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::hist_db::HISTORY_WRITES.lock().map_err(|_| "下载历史写入锁失败")?;
+        recovery::request(&app_dir(), &batch)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn import_startup_notice() -> Option<String> {
+    recovery::startup_notice()
+}
+
+fn import_into(dir: PathBuf, src: String, dry_run: bool) -> Result<Value, String> {
     use crate::library_merge::backup;
-    let dir = app_dir();
+    let _write = if dry_run {
+        None
+    } else {
+        Some(crate::hist_db::HISTORY_WRITES.lock().map_err(|_| "下载历史写入锁失败")?)
+    };
+    recovery::check_idle(&dir)?;
     let new_root = current_root(&dir);
     let file = fs::File::open(&src).map_err(|e| format!("打开数据包失败：{e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("数据包不是有效 zip：{e}"))?;
@@ -524,20 +709,52 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
         .unwrap_or("")
         .to_string();
 
+    let mut local_only: Vec<&str> = archive.file_names().filter_map(|name| match name {
+        "hpoi-auth.json" => Some("HPOI 登录"),
+        "app-state.json" => Some("X 登录和应用状态"),
+        _ => None,
+    }).collect();
     let mut stats: Vec<MergeStat> = Vec::new();
     let mut pending: Vec<(String, Vec<u8>)> = Vec::new();
 
     for name in SYNC_FILES {
         let mut entry = match archive.by_name(name) {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(zip::result::ZipError::FileNotFound) => continue,
+            Err(e) => return Err(format!("无法读取 {name}：{e}")),
         };
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        let incoming = String::from_utf8_lossy(&bytes).to_string();
+        if *name == "settings.json" {
+            let (portable, filtered) = portable::settings(&bytes)?;
+            if filtered {
+                local_only.push("本机专用设置");
+            }
+            bytes = portable;
+        }
+        let incoming = String::from_utf8(bytes).map_err(|_| format!("数据包中的 {name} 编码无效。"))?;
         let target = dir.join(name);
-        let existing = fs::read_to_string(&target).unwrap_or_default();
+        let existing = match fs::read_to_string(&target) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("无法读取本机 {name}：{e}")),
+        };
         let fresh = existing.trim().is_empty();
+        if name.ends_with(".json") {
+            serde_json::from_str::<serde::de::IgnoredAny>(&incoming)
+                .map_err(|_| format!("数据包中的 {name} 无法解析，已停止导入。"))?;
+            if !fresh {
+                serde_json::from_str::<serde::de::IgnoredAny>(&existing)
+                    .map_err(|_| format!("本机 {name} 无法解析，已停止导入。"))?;
+            }
+        }
+        if *name == "settings.json" && !fresh {
+            let local = serde_json::from_str::<Value>(&existing)
+                .map_err(|_| "本机设置无法解析，未执行覆盖。".to_string())?;
+            if !local.is_object() || local.get("state").is_some_and(|s| !s.is_object()) {
+                return Err("本机设置格式无效，未执行覆盖。".into());
+            }
+        }
 
         let mut stat = MergeStat {
             name: (*name).to_string(),
@@ -698,27 +915,19 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
         });
     }
     if !dry_run {
-        let stamp = format!(".bak-import-{}", now_ms());
-        for (name, bytes) in &pending {
-            let target = dir.join(name);
-            if target.is_file() {
-                let _ = fs::copy(&target, dir.join(format!("{}{}", name, stamp)));
+        let has_maps = maps.is_some() && stats.last().is_some_and(|s| s.changed);
+        publish_files(&dir, &pending, now_ms(), has_maps, |token| {
+            if let Some(maps) = &maps {
+                let stat = stats.last_mut().expect("合并映射导入预览");
+                if stat.changed {
+                    let (added, skipped) = backup::import_batch(&dir, &old_root, &new_root, maps, false, token)?;
+                    stat.added = added;
+                    stat.skipped = skipped;
+                    stat.changed = added > 0;
+                }
             }
-            write_atomic(&target, bytes)?;
-        }
-        if let Some(maps) = &maps {
-            let stat = stats.last_mut().expect("合并映射导入预览");
-            if stat.changed {
-                let (added, skipped) = backup::import(&dir, &old_root, &new_root, maps, false)?;
-                stat.added = added;
-                stat.skipped = skipped;
-                stat.changed = added > 0;
-            }
-        }
-        // history.db 是 downloads.jsonl 的派生索引，导入后必须重建
-        if pending.iter().any(|(n, _)| n == "downloads.jsonl") {
-            let _ = fs::remove_file(dir.join("history.db"));
-        }
+            Ok(())
+        })?;
     }
 
     let total_added: usize = stats.iter().map(|s| s.added).sum();
@@ -727,6 +936,7 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
         "oldRoot": old_root,
         "newRoot": new_root,
         "totalAdded": total_added,
+        "skippedLocalOnly": local_only,
         "files": stats.iter().map(|s| json!({
             "name": s.name,
             "added": s.added,
@@ -739,14 +949,230 @@ pub fn import_all_data(src: String, dry_run: bool) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hist_db::tests::assert_history;
+    include!("full_sync/acceptance.rs");
+
+    fn fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("psync-{label}-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("source");
+        fs::create_dir(&source).unwrap();
+        for (profile, id, date) in [(&dir, "local", "2025-01-01"), (&source, "new", "2025-01-02")] {
+            let row = json!({
+                "filePath": format!(r"E:\library\{id}.png"), "fileName": format!("{id}.png"),
+                "tweetTime":date, "postId":id, "mediaType":"photo", "source":"manual", "downloadedAt":42
+            });
+            fs::write(profile.join("downloads.jsonl"), format!("{row}\n")).unwrap();
+        }
+        fs::write(dir.join("settings.json"), "{}").unwrap();
+        fs::write(source.join("settings.json"), r#"{"version":10}"#).unwrap();
+        fs::write(source.join("subscriptions.json"), r#"{"state":{"subscriptions":[]}}"#).unwrap();
+        export_from(source, dir.join("data.pspider").to_string_lossy().into_owned()).unwrap();
+        assert_history(&dir, &["local"]);
+        dir
+    }
+
+    fn run_import(dir: &Path, dry_run: bool) -> Result<Value, String> {
+        import_into(dir.to_owned(), dir.join("data.pspider").to_string_lossy().into_owned(), dry_run)
+    }
+
+    #[test]
+    fn restart_preserves_corrupt_backup_and_blocks_another_import() {
+        let dir = fixture("bad-backup");
+        let pending = vec![("settings.json".into(), b"updated".to_vec())];
+        recovery::begin(&dir, &pending, 11, None).unwrap();
+        fs::write(dir.join("settings.json.bak-import-11"), "corrupt").unwrap();
+        fs::write(dir.join("settings.json"), "updated").unwrap();
+        let before = snapshot(&dir);
+        assert!(recovery::recover(&dir).unwrap_err().contains("settings.json"));
+        assert!(run_import(&dir, false).is_err());
+        assert_eq!(snapshot(&dir), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_preserves_partial_temp_and_resumes_interrupted_rollback() {
+        let dir = fixture("partial");
+        let pending = vec![
+            ("subscriptions.json".into(), b"new".to_vec()),
+            ("settings.json".into(), b"updated".to_vec()),
+        ];
+        recovery::begin(&dir, &pending, 12, None).unwrap();
+        fs::write(recovery::temp_path(&dir, "settings.json", 12), "upd").unwrap();
+        fs::write(dir.join("settings.json.tmp"), "another writer").unwrap();
+        recovery::recover(&dir).unwrap();
+        assert_eq!(fs::read(dir.join("settings.json.tmp")).unwrap(), b"another writer");
+        fs::remove_file(dir.join("settings.json.tmp")).unwrap();
+        assert_eq!(fs::read(dir.join("settings.json.interrupted-12")).unwrap(), b"upd");
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"{}");
+        recovery::begin(&dir, &pending, 13, None).unwrap();
+        fs::write(dir.join("subscriptions.json"), "new").unwrap();
+        // settings.json 已经恢复到原始内容，下一次恢复只需撤销新增订阅。
+        recovery::recover(&dir).unwrap();
+        recovery::recover(&dir).unwrap();
+        assert!(!dir.join("subscriptions.json").exists());
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"{}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_rejects_paths_outside_sync_list_before_writing() {
+        let dir = fixture("bad-name");
+        let path = dir.join(".p-spider-import-pending.json");
+        let pending = vec![("settings.json".into(), b"updated".to_vec())];
+        recovery::begin(&dir, &pending, 14, None).unwrap();
+        let mut journal = read_json(&path).unwrap();
+        journal["files"][0]["name"] = json!("source/settings.json");
+        fs::write(path, journal.to_string()).unwrap();
+        let before = snapshot(&dir);
+        assert!(recovery::recover(&dir).is_err());
+        assert_eq!(snapshot(&dir),before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_honors_only_the_matching_sqlite_commit() {
+        use crate::library_merge::backup;
+        let dir = fixture("receipt");
+        let root = dir.to_string_lossy();
+        let maps: backup::Backup = serde_json::from_value(json!({
+            "files":[], "directories":[], "accounts":[], "folders":[["test-old", "test-new"]]
+        })).unwrap();
+        let pending = vec![("settings.json".into(), b"updated".to_vec())];
+        recovery::begin(&dir, &pending, 15, Some("first")).unwrap();
+        fs::rename(dir.join("settings.json"), dir.join("settings.json.bak-import-15")).unwrap();
+        fs::write(dir.join("settings.json"), "updated").unwrap();
+        assert_eq!(backup::import_batch(&dir,&root,&root,&maps,false,Some("first")).unwrap(),(1,0));
+        recovery::recover(&dir).unwrap();
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"updated");
+        assert_eq!(fs::read(dir.join("settings.json.bak-import-15")).unwrap(), b"{}");
+        let second = vec![("settings.json".into(), b"uncommitted".to_vec())];
+        recovery::begin(&dir, &second, 16, Some("second")).unwrap();
+        fs::rename(dir.join("settings.json"), dir.join("settings.json.bak-import-16")).unwrap();
+        fs::write(dir.join("settings.json"), "uncommitted").unwrap();
+        recovery::recover(&dir).unwrap();
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"updated");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), fs::read(path).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn staging_failure_changes_nothing_and_retry_rebuilds_both_queries() {
+        let dir = fixture("stage");
+        let blocker = dir.join("settings.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        let before = snapshot(&dir);
+        assert!(run_import(&dir, true).unwrap()["totalAdded"].as_u64().unwrap() > 0);
+        assert!(run_import(&dir, false).unwrap_err().contains("settings.json"));
+        assert_eq!(snapshot(&dir), before);
+        fs::remove_dir(&blocker).unwrap();
+        run_import(&dir, false).unwrap();
+        assert_history(&dir, &["new", "local"]);
+        assert_eq!(run_import(&dir, false).unwrap()["totalAdded"], 0);
+        assert_history(&dir, &["new", "local"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_collision_preserves_originals_and_existing_backup() {
+        let dir = fixture("backup");
+        fs::write(dir.join("settings.json.bak-import-1"), "prior backup").unwrap();
+        let before = snapshot(&dir);
+        let pending = vec![("downloads.jsonl".into(), vec![]), ("settings.json".into(), vec![])];
+        assert!(publish_files(&dir, &pending, 1, false, |_| Ok(())).unwrap_err().contains("备份"));
+        assert_eq!(snapshot(&dir), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn final_step_failure_restores_original_history_and_removes_additions() {
+        let dir = fixture("finish");
+        let original = fs::read(dir.join("downloads.jsonl")).unwrap();
+        let pending = vec![
+            ("downloads.jsonl".into(), b"changed".to_vec()),
+            ("settings.json".into(), b"changed".to_vec()),
+            ("subscriptions.json".into(), b"new".to_vec()),
+        ];
+        let result = publish_files(&dir, &pending, 2, true, |_| {
+            assert!(dir.join("subscriptions.json").exists());
+            assert!(!dir.join("history.db").exists());
+            Err("mapping failure".into())
+        });
+        assert_eq!(result.unwrap_err(), "mapping failure");
+        assert_eq!(fs::read(dir.join("downloads.jsonl")).unwrap(), original);
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"{}");
+        assert!(!dir.join("subscriptions.json").exists());
+        assert_history(&dir, &["local"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_concurrent_edit_and_reports_backup() {
+        let dir = fixture("concurrent");
+        let pending = vec![("settings.json".into(), b"imported".to_vec())];
+        let result = publish_files(&dir, &pending, 3, true, |_| {
+            fs::write(dir.join("settings.json"), "edited").unwrap();
+            Err("mapping failure".into())
+        });
+        let error = result.unwrap_err();
+        assert!(error.contains("settings.json") && error.contains(".bak-import-3"));
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"edited");
+        assert_eq!(fs::read(dir.join("settings.json.bak-import-3")).unwrap(), b"{}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_index_stops_before_replacing_downloads() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = fixture("index-lock");
+        let before = snapshot(&dir);
+        let lock = fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("history.db")).unwrap();
+        assert!(run_import(&dir, false).unwrap_err().contains("索引"));
+        drop(lock);
+        assert_eq!(snapshot(&dir), before);
+        run_import(&dir, false).unwrap();
+        assert_history(&dir, &["new", "local"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn late_rename_failure_undoes_new_files_and_retry_rebuilds_history() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = fixture("late");
+        let before = snapshot(&dir);
+        let lock = fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("settings.json")).unwrap();
+        assert!(run_import(&dir, false).unwrap_err().contains("替换 settings.json"));
+        drop(lock);
+        assert_eq!(snapshot(&dir), before);
+        run_import(&dir, false).unwrap();
+        assert_history(&dir, &["new", "local"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn visual_import_keeps_latest_edit_and_local_priority() {
+        let existing = r#"{"postId":"a","edit":1}"#;
+        let incoming = "{\"postId\":\"a\",\"edit\":2}\n{\"postId\":\"b\",\"edit\":3}\n{\"postId\":\"b\",\"edit\":4}";
+        let (out, added, skipped) = merge_jsonl(existing, incoming, &["postId"], Some("postId"), "", "");
+        assert_eq!((added, skipped), (1, 2));
+        assert!(out.contains("\"edit\":1"));
+        assert!(out.contains("\"edit\":4"));
+    }
 
     #[test]
     fn export_import_roundtrip() {
         let root = std::env::temp_dir().join(format!("psync-test-{}", now_ms()));
         let appdata = root.join("appdata");
-        let app = appdata.join("p-spider");
+        let app = appdata.join("p-spider-navigation-test");
         fs::create_dir_all(&app).unwrap();
-        std::env::set_var("APPDATA", &appdata);
 
         fs::write(
             app.join("settings.json"),
@@ -760,7 +1186,7 @@ mod tests {
         .unwrap();
 
         let zip_path = root.join("out.pspider");
-        let r = export_all_data(zip_path.to_string_lossy().to_string()).unwrap();
+        let r = export_from(app.clone(), zip_path.to_string_lossy().to_string()).unwrap();
         assert!(zip_path.is_file(), "zip not created: {r}");
 
         fs::remove_dir_all(&app).unwrap();
@@ -776,10 +1202,11 @@ mod tests {
         )
         .unwrap();
 
-        let preview = import_all_data(zip_path.to_string_lossy().to_string(), true).unwrap();
+        let import = |dry_run| import_into(app.clone(), zip_path.to_string_lossy().to_string(), dry_run);
+        let preview = import(true).unwrap();
         assert_eq!(preview["totalAdded"], 1, "preview: {preview}");
 
-        import_all_data(zip_path.to_string_lossy().to_string(), false).unwrap();
+        import(false).unwrap();
         let merged = fs::read_to_string(app.join("downloads.jsonl")).unwrap();
         assert!(
             merged.contains("E:\\\\p-spider-download\\\\a\\\\1.jpg"),
@@ -790,7 +1217,7 @@ mod tests {
             "lost local: {merged}"
         );
 
-        let again = import_all_data(zip_path.to_string_lossy().to_string(), true).unwrap();
+        let again = import(true).unwrap();
         assert_eq!(again["totalAdded"], 0, "not idempotent: {again}");
 
         let _ = fs::remove_dir_all(&root);

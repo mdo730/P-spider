@@ -101,5 +101,5 @@ export async function fetchPawchivePost(
     name: '',
     username: `${service}/${userId}`,
   };
-  return toPlatformPost(resp.body, creator, PAWCHIVE_CONFIG);
+  return toPlatformPost(resp.body?.post ?? resp.body, creator, PAWCHIVE_CONFIG);
 }

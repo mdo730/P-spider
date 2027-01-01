@@ -9,7 +9,7 @@ interface RealGuideStore {
   /** 当前正在播放的引导快照（steps 已按 when() 过滤；null=关闭） */
   tour: RealGuideTour | null;
   stepIndex: number;
-  start: (tourId: string) => void;
+  start: (tourId: string, visibleRoutes: ReadonlySet<string>) => void;
   close: () => void;
   next: () => void;
   prev: () => void;
@@ -19,10 +19,10 @@ interface RealGuideStore {
 export const useRealGuideStore = create<RealGuideStore>((set, get) => ({
   tour: null,
   stepIndex: 0,
-  start: (tourId) => {
+  start: (tourId, visibleRoutes) => {
     const base = getRealGuideTour(tourId);
     if (!base) return;
-    const steps = resolveRealGuideSteps(base);
+    const steps = resolveRealGuideSteps(base, visibleRoutes);
     if (steps.length === 0) return;
     set({ tour: { ...base, steps }, stepIndex: 0 });
   },

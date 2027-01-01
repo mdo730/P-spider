@@ -3,7 +3,8 @@ import { invoke, notification, path } from '@tauri-apps/api';
 import { listen } from '@tauri-apps/api/event';
 import { nanoid } from 'nanoid';
 import MediaType from '../enums/MediaType';
-import { DownloadTask } from '../interfaces/DownloadTask';
+import { DownloadBatch, DownloadTask } from '../interfaces/DownloadTask';
+import { newDownloadBatch } from '../utils/download-batches';
 import { PlatformMedia, PlatformPost } from '../platforms';
 import { useAppStateStore } from '../stores/app-state';
 import { prepareArchiverPostDir, useDownloadStore } from '../stores/download';
@@ -87,17 +88,18 @@ export async function downloadMegaLink(
   url: string,
   post: PlatformPost,
   dir: string,
+  batch = newDownloadBatch(),
 ): Promise<void> {
   return withDownloadWrite(async () => {
     const target = await routedDownloadDir(
       useSettingsStore.getState().download.saveDirBase,
       dir, post.source || 'pawchive', post.creator,
     );
-    await downloadMegaToFolder(url, post, target);
+    await downloadMegaToFolder(url, post, target, batch);
   });
 }
 
-async function downloadMegaToFolder(url: string, post: PlatformPost, dir: string): Promise<void> {
+async function downloadMegaToFolder(url: string, post: PlatformPost, dir: string, batch: DownloadBatch): Promise<void> {
   await ensureProgressListener();
   const store = useDownloadStore.getState();
   const gid = `mega:${nanoid()}`;
@@ -110,6 +112,7 @@ async function downloadMegaToFolder(url: string, post: PlatformPost, dir: string
   };
   const baseTask: DownloadTask = {
     gid,
+    batch,
     source: post.source || 'pawchive',
     post,
     media,
@@ -157,6 +160,7 @@ async function downloadMegaToFolder(url: string, post: PlatformPost, dir: string
 }
 
 interface MegaJob {
+  batch: DownloadBatch;
   post: PlatformPost;
   url: string;
 }
@@ -171,7 +175,7 @@ let draining = false;
  * 去重：① 进行中的链接不重复排队；② 下载管理里已有任务的链接跳过（批量重复检测）。
  * 串行避免多个大文件并发抢带宽；不阻塞调用方（爬虫/订阅循环）。
  */
-export function enqueueMegaDownloads(posts: PlatformPost[]): number {
+export function enqueueMegaDownloads(posts: PlatformPost[], batch = newDownloadBatch()): number {
   const known = new Set(
     useDownloadStore
       .getState()
@@ -183,7 +187,7 @@ export function enqueueMegaDownloads(posts: PlatformPost[]): number {
     for (const url of extractMegaLinks(post)) {
       if (inflight.has(url) || known.has(url)) continue;
       inflight.add(url);
-      queue.push({ post, url });
+      queue.push({ post, url, batch });
       added++;
     }
   }
@@ -199,7 +203,7 @@ async function drain(): Promise<void> {
     try {
       const { dir } = await prepareArchiverPostDir(job.post);
       const megaDir = await path.join(dir, 'mega');
-      await downloadMegaLink(job.url, job.post, megaDir);
+      await downloadMegaLink(job.url, job.post, megaDir, job.batch);
       notification.sendNotification({
         title: 'MEGA 下载完成',
         body: `${job.post.text || job.post.id}`,

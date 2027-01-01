@@ -53,6 +53,7 @@ export const AgentSnapshotButton: React.FC<Props> = ({ page, target }) => {
     <button
       type="button"
       title={label}
+      data-guide="agent-snapshot"
       aria-label={label}
       disabled={busy}
       onClick={() => void send()}

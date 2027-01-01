@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
+use crate::full_sync::portable::backup_data;
 
 fn basename(name: &str) -> Option<&str> {
     let b = name.rsplit(['/', '\\']).next().unwrap_or("");
@@ -33,11 +34,16 @@ pub fn export_user_backup(
             Some(b) => b,
             None => continue,
         };
+        if bn.eq_ignore_ascii_case("hpoi-auth.json") { continue; }
         let path = Path::new(&dir).join(bn);
         if !path.is_file() {
             continue;
         }
-        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let mut bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let key = bn.to_ascii_lowercase();
+        if matches!(key.as_str(), "settings.json" | "app-state.json") {
+            bytes = backup_data(&key, &bytes, None)?;
+        }
         zip.start_file(bn.to_string(), opts)
             .map_err(|e| e.to_string())?;
         zip.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -75,15 +81,25 @@ pub fn import_user_backup(
             Some(b) => b.to_string(),
             None => continue,
         };
-        if !allow.contains(bn.as_str()) {
+        if !allow.contains(bn.as_str()) || bn.eq_ignore_ascii_case("hpoi-auth.json") {
             continue;
         }
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
 
         let target = Path::new(&dir).join(&bn);
+        let key = bn.to_ascii_lowercase();
+        if matches!(key.as_str(), "settings.json" | "app-state.json") {
+            let local = match fs::read(&target) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            buf = backup_data(&key, &buf, local.as_deref())?;
+        }
         if target.is_file() {
-            let _ = fs::copy(&target, Path::new(&dir).join(format!("{}.pre-import", bn)));
+            fs::copy(&target, Path::new(&dir).join(format!("{}.pre-import", bn)))
+                .map_err(|e| format!("无法备份 {bn}，已停止覆盖：{e}"))?;
         }
         fs::write(&target, &buf).map_err(|e| e.to_string())?;
         restored.push(bn);

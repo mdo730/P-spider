@@ -39,8 +39,16 @@ export interface Subscription {
   includeRetweets?: boolean;
   /** 上次检查到的最后一条推文 id，用于增量去重 */
   lastTweetId?: string;
-  /** 上次成功检查时间 */
+  /** 调度用时间。旧记录中可能是成功、失败或限流冷却，不能当作成功时间。 */
   lastCheckedAt?: number;
+  /** 最近一次完成所需站点内容检查的时间。 */
+  lastCheckSucceededAt?: number;
+  /** 最近一次内容检查实际失败的时间，保留到下一次失败。 */
+  lastCheckFailedAt?: number;
+  /** 最近一次确认有符合订阅规则的新作的时间。 */
+  lastNewWorkAt?: number;
+  /** X / Pawchive 已记时的新作 ID，下载入队重试时避免重复记时。 */
+  lastNewWorkId?: string;
   /** 累计下载数量 */
   downloadedCount: number;
   /** 每日新增下载量，key 为 YYYY-MM-DD，value 为 { 数量, 字节数 } */

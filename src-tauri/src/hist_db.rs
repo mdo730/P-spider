@@ -8,11 +8,13 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::AppHandle;
 
 static BUILD_LOCK: Mutex<()> = Mutex::new(());
+// 合并从读旧记录到发布新文件期间，不能夹入另一次 JSONL 追加。
+pub(crate) static HISTORY_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +44,8 @@ pub struct HistRecord {
   pub post_url: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub user_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub file_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -56,9 +60,6 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
     .ok_or_else(|| "无法获取应用数据目录".to_string())
 }
 
-fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
-  Ok(app_dir(app)?.join("history.db"))
-}
 fn jsonl_path(app: &AppHandle) -> Result<PathBuf, String> {
   Ok(app_dir(app)?.join("downloads.jsonl"))
 }
@@ -69,19 +70,30 @@ fn norm_path(p: &str) -> String {
 
 fn insert_row(conn: &Connection, r: &HistRecord) -> rusqlite::Result<()> {
   conn.execute(
-    "INSERT INTO hist(post_id,tweet_time,full_text,username,display_name,avatar,media_type,media_url,video_url,file_path,path_norm,file_name,downloaded_at,source,platform,post_url,user_id)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO hist(post_id,tweet_time,full_text,username,display_name,avatar,media_type,media_url,video_url,file_path,path_norm,file_name,downloaded_at,source,platform,post_url,user_id,file_bytes)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     rusqlite::params![
       r.post_id, r.tweet_time, r.full_text, r.username, r.display_name, r.avatar,
       r.media_type, r.media_url, r.video_url, r.file_path, norm_path(&r.file_path),
-      r.file_name, r.downloaded_at, r.source, r.platform, r.post_url, r.user_id,
+      r.file_name, r.downloaded_at, r.source, r.platform, r.post_url, r.user_id, r.file_bytes,
     ],
   )?;
   Ok(())
 }
 
-fn build_db(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
-  build_db_from(&app_dir(app)?, path)
+// 先使旧索引失效，再发布新记录。即使下一步失败，也只能从磁盘上现有的记录重建。
+pub(crate) fn replace_downloads(dir: &Path, staged: Option<&Path>) -> Result<(), String> {
+  let _guard = BUILD_LOCK.lock().map_err(|_| "下载历史锁失败")?;
+  match std::fs::remove_file(dir.join("history.db")) {
+    Ok(()) => (),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+    Err(e) => return Err(format!("无法更新下载历史索引，已停止替换下载记录：{e}")),
+  }
+  let target = dir.join("downloads.jsonl");
+  match staged {
+    Some(file) => std::fs::rename(file, target),
+    None => std::fs::remove_file(target), // 回退本次新增的下载记录文件
+  }.map_err(|e| e.to_string())
 }
 
 const HIST_SCHEMA: &str = "CREATE TABLE hist(
@@ -89,11 +101,11 @@ const HIST_SCHEMA: &str = "CREATE TABLE hist(
   post_id TEXT, tweet_time TEXT, full_text TEXT, username TEXT, display_name TEXT,
   avatar TEXT, media_type TEXT, media_url TEXT, video_url TEXT,
   file_path TEXT, path_norm TEXT, file_name TEXT, downloaded_at INTEGER,
-  source TEXT, platform TEXT, post_url TEXT, user_id TEXT);
+  source TEXT, platform TEXT, post_url TEXT, user_id TEXT, file_bytes INTEGER);
   CREATE INDEX idx_hist_path ON hist(path_norm);
   CREATE INDEX idx_hist_time ON hist(tweet_time);";
 
-fn build_db_from(dir: &PathBuf, path: &PathBuf) -> Result<(), String> {
+fn build_db_from(dir: &Path, path: &Path) -> Result<(), String> {
   let jsonl = dir.join("downloads.jsonl");
   let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
   conn
@@ -126,15 +138,21 @@ fn build_db_from(dir: &PathBuf, path: &PathBuf) -> Result<(), String> {
 }
 
 fn ensure_db(app: &AppHandle) -> Result<Connection, String> {
-  let path = db_path(app)?;
-  if path.is_file() {
-    return Connection::open(&path).map_err(|e| e.to_string());
-  }
-  let _g = BUILD_LOCK.lock().map_err(|_| "锁失败")?;
+  ensure_db_from(&app_dir(app)?)
+}
+
+fn ensure_db_from(dir: &Path) -> Result<Connection, String> {
+  let _guard = BUILD_LOCK.lock().map_err(|_| "下载历史锁失败")?;
+  let path = dir.join("history.db");
   if !path.is_file() {
-    build_db(app, &path)?;
+    build_db_from(dir, &path)?;
   }
-  Connection::open(&path).map_err(|e| e.to_string())
+  let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+  if conn.prepare("SELECT file_bytes FROM hist LIMIT 0").is_err() {
+    conn.execute("ALTER TABLE hist ADD COLUMN file_bytes INTEGER", [])
+      .map_err(|e| e.to_string())?;
+  }
+  Ok(conn)
 }
 
 fn with_library_aliases(app: &AppHandle) -> Result<Connection, String> {
@@ -147,7 +165,7 @@ fn with_library_aliases(app: &AppHandle) -> Result<Connection, String> {
 
 const EFFECTIVE_COLS: &str = "h.post_id,h.tweet_time,h.full_text,h.username,h.display_name,h.avatar,
   h.media_type,h.media_url,h.video_url,COALESCE(a.new_path,h.file_path),
-  COALESCE(a.file_name,h.file_name),h.downloaded_at,h.source,h.platform,h.post_url,h.user_id";
+  COALESCE(a.file_name,h.file_name),h.downloaded_at,h.source,h.platform,h.post_url,h.user_id,h.file_bytes";
 
 fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<HistRecord> {
   Ok(HistRecord {
@@ -167,12 +185,14 @@ fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<HistRecord> {
     platform: r.get(13)?,
     post_url: r.get(14)?,
     user_id: r.get(15)?,
+    file_bytes: r.get(16)?,
   })
 }
 
 /// 追加一条下载历史（入 SQLite + 追加写 jsonl）
 #[tauri::command]
 pub async fn hist_append(app: AppHandle, record: HistRecord) -> Result<(), String> {
+  let _write = HISTORY_WRITES.lock().map_err(|_| "下载历史写入锁失败")?;
   let conn = with_library_aliases(&app)?;
   insert_row(&conn, &record).map_err(|e| e.to_string())?;
   // 同时追加 jsonl（保留原始文件，便于备份/导出）
@@ -201,6 +221,10 @@ pub async fn hist_recent(
   limit: i64,
 ) -> Result<Vec<HistRecord>, String> {
   let conn = with_library_aliases(&app)?;
+  recent_records(&conn, &since_iso, limit)
+}
+
+fn recent_records(conn: &Connection, since_iso: &str, limit: i64) -> Result<Vec<HistRecord>, String> {
   let sql = format!(
     "SELECT {EFFECTIVE_COLS} FROM hist h LEFT JOIN merges.file_alias a ON a.old_norm=h.path_norm
      WHERE h.tweet_time >= ?1 ORDER BY h.tweet_time DESC{}",
@@ -214,7 +238,7 @@ pub async fn hist_recent(
       out.push(row_to_record(r).map_err(|e| e.to_string())?);
     }
   } else {
-    let mut rows = stmt.query([&since_iso]).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([since_iso]).map_err(|e| e.to_string())?;
     while let Some(r) = rows.next().map_err(|e| e.to_string())? {
       out.push(row_to_record(r).map_err(|e| e.to_string())?);
     }
@@ -228,11 +252,15 @@ pub async fn hist_by_paths(
   app: AppHandle,
   paths: Vec<String>,
 ) -> Result<Vec<HistRecord>, String> {
+  history_by_paths(&app, &paths)
+}
+
+pub(crate) fn history_by_paths(app: &AppHandle, paths: &[String]) -> Result<Vec<HistRecord>, String> {
   if paths.is_empty() {
     return Ok(vec![]);
   }
-  let conn = with_library_aliases(&app)?;
-  history_at_paths(&conn, &paths)
+  let conn = with_library_aliases(app)?;
+  history_at_paths(&conn, paths)
 }
 
 fn history_at_paths(conn: &Connection, paths: &[String]) -> Result<Vec<HistRecord>, String> {
@@ -406,8 +434,24 @@ pub async fn hist_platform_segments(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use super::*;
+
+  pub(crate) fn assert_history(dir: &Path, expected: &[&str]) {
+    let conn = ensure_db_from(dir).unwrap();
+    conn.execute_batch(
+      "ATTACH DATABASE ':memory:' AS merges;
+       CREATE TABLE merges.file_alias(old_norm TEXT PRIMARY KEY,new_path TEXT,new_norm TEXT,file_name TEXT);",
+    ).unwrap();
+    let rows = recent_records(&conn, "2025-01-01", 10).unwrap();
+    assert_eq!(rows.iter().map(|r| r.post_id.as_str()).collect::<Vec<_>>(), expected);
+    for id in expected {
+      let paths = [format!(r"E:\library\{id}.png")];
+      let hits = history_at_paths(&conn, &paths).unwrap();
+      assert_eq!(hits.len(), 1);
+      assert_eq!(hits[0].post_id, *id);
+    }
+  }
 
   #[test]
   fn merged_path_matches_original_history_and_preserves_both_identities() {

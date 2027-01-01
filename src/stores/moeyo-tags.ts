@@ -42,8 +42,8 @@ export interface LibraryStore {
     specs: { name: string; parentId: string | null }[],
     origin?: 'auto' | 'user',
   ) => Record<string, string>;
-  /** 批量设置文件夹→标签关系（一次写入，取并集） */
-  applyFolderTags: (entries: { relPath: string; tagIds: string[] }[]) => void;
+  /** 一次提交站点自动标签，用户标签保持不变 */
+  replaceAutoPaths: (entries: { relPath: string; tagIds: string[] }[]) => void;
   /** 批量移除文件夹与标签的关联 */
   removeFolderTags: (relPaths: string[], tagIds: string[]) => void;
 
@@ -236,21 +236,22 @@ export const useMoeyoTagsStore = create(
         return result;
       },
 
-      applyFolderTags: (entries) => {
-        if (entries.length === 0) return;
+      replaceAutoPaths: (entries) => {
+        const pathsById = new Map<string, string[]>();
+        for (const { relPath, tagIds } of entries) {
+          for (const id of tagIds) {
+            const paths = pathsById.get(id);
+            if (paths) paths.push(relPath);
+            else pathsById.set(id, [relPath]);
+          }
+        }
         let changed = false;
         const next = get().tags.map((t) => {
-          const adds: string[] = [];
-          for (const e of entries) {
-            if (e.tagIds.includes(t.id) && !t.paths.includes(e.relPath)) {
-              adds.push(e.relPath);
-            }
-          }
-          if (adds.length) {
-            changed = true;
-            return { ...t, paths: [...t.paths, ...adds] };
-          }
-          return t;
+          if (t.origin === 'user') return t;
+          const paths = pathsById.get(t.id) ?? [];
+          if (paths.length === t.paths.length && paths.every((p, i) => p === t.paths[i])) return t;
+          changed = true;
+          return { ...t, paths };
         });
         if (changed) set({ tags: next });
       },

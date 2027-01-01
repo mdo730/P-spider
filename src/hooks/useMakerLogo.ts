@@ -1,11 +1,10 @@
 import { fs, path } from '@tauri-apps/api';
-import { useEffect, useState } from 'react';
-import { request } from '../ipc/network';
+import { useCallback } from 'react';
+import { fetchImageBlob } from '../services/image-request';
 import { makerLogoSource } from '../services/maker-logo';
-import { BlobCache } from '../utils/blob-cache';
+import { useImageBlob } from './useImageBlob';
 
 const LOGO_SIZE = 64;
-const memCache = new BlobCache(800);
 
 let _log: ICategoriedLogger;
 
@@ -30,26 +29,26 @@ function hashName(name: string): string {
 }
 
 /** 居中裁剪为正方形再缩到 size×size，输出 webp（省体积） */
-async function toSquareWebp(
-  bytes: number[],
-  size: number,
-): Promise<Uint8Array> {
-  const bmp = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
-  const side = Math.min(bmp.width, bmp.height);
-  const sx = (bmp.width - side) / 2;
-  const sy = (bmp.height - side) / 2;
+async function toSquareWebp(source: Blob, size: number, signal: AbortSignal): Promise<Blob> {
+  const bitmap = await createImageBitmap(source);
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('no canvas ctx');
-  ctx.drawImage(bmp, sx, sy, side, side, 0, 0, size, size);
-  bmp.close?.();
+  try {
+    signal.throwIfAborted();
+    const side = Math.min(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('no canvas ctx');
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2,
+      side, side, 0, 0, size, size);
+  } finally {
+    bitmap.close();
+  }
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, 'image/webp', 0.9),
   );
   if (!blob) throw new Error('toBlob failed');
-  return new Uint8Array(await blob.arrayBuffer());
+  return blob;
 }
 
 /**
@@ -57,67 +56,41 @@ async function toSquareWebp(
  * 首次经后端拉取（直连 + Referer 防防盗链），写入 %APPDATA%\p-spider\maker-logos\<id>.webp，
  * 之后直接读本地缓存。返回 blob URL；无来源/失败返回 undefined（由调用方占位）。
  */
-export function useMakerLogo(name?: string): string | undefined {
-  const [src, setSrc] = useState<string | undefined>(() =>
-    name ? memCache.get(name) : undefined,
-  );
-
-  useEffect(() => {
-    if (!name) {
-      setSrc(undefined);
-      return;
-    }
-    const cached = memCache.get(name);
-    if (cached) {
-      setSrc(cached);
-      return;
-    }
-    const info = makerLogoSource(name);
-    if (!info) {
-      setSrc(undefined);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      const key = info.id ? String(info.id) : `n${hashName(name)}`;
-      const file = await path.join(await logosDir(), `${key}.webp`);
-      try {
-        if (await fs.exists(file)) {
-          const bytes = await fs.readBinaryFile(file);
-          const url = URL.createObjectURL(new Blob([bytes]));
-          memCache.set(name, url);
-          if (!cancelled) setSrc(url);
-          return;
-        }
-      } catch {
-        // 缓存损坏则重新拉取
+export function useMakerLogo(name?: string, enabled = true): string | undefined {
+  const source = name ? makerLogoSource(name) : undefined;
+  const url = source?.url;
+  const id = source?.id;
+  const key = enabled && url ? JSON.stringify(['maker', id ?? name, url]) : undefined;
+  const load = useCallback(async (signal: AbortSignal) => {
+    const fileName = id ? String(id) : `n${hashName(name!)}`;
+    const directory = await logosDir();
+    const file = await path.join(directory, `${fileName}.webp`);
+    signal.throwIfAborted();
+    try {
+      if (await fs.exists(file)) {
+        const bytes = await fs.readBinaryFile(file);
+        signal.throwIfAborted();
+        if (bytes.length) return new Blob([bytes], { type: 'image/webp' });
       }
-      try {
-        const res = await request({
-          method: 'GET',
-          url: info.url,
-          responseType: 'binary',
-          maxRetry: 2,
-          bypassProxy: true,
-          headers: { Referer: 'https://www.hpoi.net/' },
-        });
-        const bytes = await toSquareWebp(res.body as number[], LOGO_SIZE);
-        const dir = await logosDir();
-        if (!(await fs.exists(dir))) {
-          await fs.createDir(dir, { recursive: true });
-        }
-        await fs.writeBinaryFile(file, bytes);
-        const url = URL.createObjectURL(new Blob([bytes]));
-        memCache.set(name, url);
-        if (!cancelled) setSrc(url);
-      } catch (err) {
-        log().warn('maker logo fetch failed', name, err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [name]);
+    } catch {
+      signal.throwIfAborted();
+    }
+    try {
+      const source = await fetchImageBlob(url!, { mode: 'direct', url: '' },
+        { Referer: 'https://www.hpoi.net/' }, signal, 2);
+      const blob = await toSquareWebp(source, LOGO_SIZE, signal);
+      signal.throwIfAborted();
+      await fs.createDir(directory, { recursive: true });
+      signal.throwIfAborted();
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      signal.throwIfAborted();
+      await fs.writeBinaryFile(file, bytes);
+      return blob;
+    } catch (err) {
+      if (!signal.aborted) log().warn('maker logo fetch failed', err);
+      throw err;
+    }
+  }, [id, name, url]);
 
-  return src;
+  return useImageBlob(key, load)?.url;
 }

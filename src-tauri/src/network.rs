@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use futures_util::future::{AbortHandle, Abortable};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 use std::net::ToSocketAddrs;
 use reqwest::Method;
 use serde_json::Value;
@@ -12,8 +15,80 @@ pub struct Response {
   body: Value,
 }
 
+type ImageRequestKey = (String, String);
+
+struct ImageRequests {
+  active: HashMap<ImageRequestKey, AbortHandle>,
+  cancelled: VecDeque<ImageRequestKey>,
+}
+
+static IMAGE_REQUESTS: std::sync::LazyLock<Mutex<ImageRequests>> = std::sync::LazyLock::new(|| {
+  Mutex::new(ImageRequests {
+    active: HashMap::new(),
+    cancelled: VecDeque::new(),
+  })
+});
+
+const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+
+#[tauri::command]
+pub fn network_cancel_image(window: tauri::Window, request_id: String) -> Result<(), String> {
+  cancel_image((window.label().to_owned(), request_id))
+}
+
+fn cancel_image(key: ImageRequestKey) -> Result<(), String> {
+  let mut requests = IMAGE_REQUESTS.lock().map_err(|e| e.to_string())?;
+  if let Some(handle) = requests.active.get(&key) {
+    handle.abort();
+  } else {
+    // IPC tasks can be scheduled in either order when a reader leaves immediately.
+    if requests.cancelled.len() >= 256 {
+      requests.cancelled.pop_front();
+    }
+    requests.cancelled.push_back(key);
+  }
+  Ok(())
+}
+
 #[tauri::command]
 pub async fn network_fetch(
+  window: tauri::Window,
+  request_id: Option<String>,
+  method: String,
+  url: String,
+  body: String,
+  enable_proxy: bool,
+  proxy_url: String,
+  response_type: String,
+  headers: HashMap<String, String>,
+) -> Result<Response, String> {
+  let key = request_id
+    .filter(|_| response_type == "image")
+    .map(|id| (window.label().to_owned(), id));
+  let request = network_fetch_inner(method, url, body, enable_proxy, proxy_url, response_type, headers);
+  let Some(key) = key else { return request.await };
+  run_image_request(key, request).await
+}
+
+async fn run_image_request(
+  key: ImageRequestKey,
+  request: impl std::future::Future<Output = Result<Response, String>>,
+) -> Result<Response, String> {
+  let (handle, registration) = AbortHandle::new_pair();
+  {
+    let mut requests = IMAGE_REQUESTS.lock().map_err(|e| e.to_string())?;
+    if let Some(index) = requests.cancelled.iter().position(|item| item == &key) {
+      requests.cancelled.remove(index);
+      return Err("图片请求已取消".into());
+    }
+    requests.active.insert(key.clone(), handle);
+  }
+  let result = Abortable::new(request, registration).await;
+  IMAGE_REQUESTS.lock().map_err(|e| e.to_string())?.active.remove(&key);
+  result.map_err(|_| "图片请求已取消".to_string())?
+}
+
+async fn network_fetch_inner(
   method: String,
   url: String,
   body: String,
@@ -37,6 +112,11 @@ pub async fn network_fetch(
   // Build client
   let client = {
     let mut b = reqwest::Client::builder();
+    if reqwest::Url::parse(&url).ok().is_some_and(|parsed| {
+      parsed.host_str().is_some_and(is_pawchive_host)
+    }) {
+      b = b.redirect(reqwest::redirect::Policy::none());
+    }
     // 网络超时：避免代理/服务器挂起时请求无限等待（会导致订阅一直卡在"检查中"）
     b = b
       .connect_timeout(std::time::Duration::from_secs(15))
@@ -191,6 +271,23 @@ pub async fn network_fetch(
         }
       }
       "text" => response.text().await.map_err(map_reqwest_err).map(|res| Value::String(res)),
+      "image" => {
+        let mut response = response;
+        if !(200..300).contains(&status) {
+          Ok(Value::Null)
+        } else if response.content_length().is_some_and(|len| len > MAX_IMAGE_BYTES as u64) {
+          Err("图片超过加载上限".to_string())
+        } else {
+          let mut bytes = Vec::new();
+          while let Some(chunk) = response.chunk().await.map_err(map_reqwest_err)? {
+            if chunk.len() > MAX_IMAGE_BYTES - bytes.len() {
+              return Err("图片超过加载上限".into());
+            }
+            bytes.extend_from_slice(&chunk);
+          }
+          Ok(Value::String(STANDARD.encode(&bytes)))
+        }
+      }
       "binary" => {
         let bytes = response.bytes().await.map_err(map_reqwest_err)?;
         serde_json::to_value(bytes.to_vec()).map_err(|err| err.to_string())
@@ -203,6 +300,171 @@ pub async fn network_fetch(
     status,
     body,
     headers: resp_headers })
+}
+
+#[cfg(test)]
+mod image_tests {
+  use super::*;
+  use std::io::Read;
+  use std::time::Duration;
+
+  #[test]
+  fn image_cancellation_discards_active_and_early_requests() {
+    tauri::async_runtime::block_on(async {
+      let early = ("image-test".to_owned(), "early".to_owned());
+      cancel_image(early.clone()).unwrap();
+      let never = async { panic!("cancelled request must not start") };
+      assert!(run_image_request(early, never).await.is_err());
+
+      let key = ("image-test".to_owned(), "active".to_owned());
+      let request = run_image_request(key.clone(), std::future::pending());
+      let cancel = async move {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        cancel_image(key).unwrap();
+      };
+      let (result, ()) = futures_util::join!(
+        tokio::time::timeout(Duration::from_secs(2), request),
+        cancel
+      );
+      assert!(result.unwrap().is_err());
+      assert!(IMAGE_REQUESTS.lock().unwrap().active.is_empty());
+    });
+  }
+
+  #[test]
+  fn image_http_body_and_limit() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = server.server_addr().to_ip().unwrap();
+    let responder = std::thread::spawn(move || {
+      let small = server.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+      small.respond(tiny_http::Response::from_data(vec![3, 2, 1])).unwrap();
+      let large = server.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+      let response = tiny_http::Response::new(
+        tiny_http::StatusCode(200), vec![], std::io::repeat(7).take((MAX_IMAGE_BYTES + 1) as u64),
+        Some(MAX_IMAGE_BYTES + 1), None,
+      );
+      let _ = large.respond(response);
+    });
+    let load = || network_fetch_inner(
+      "GET".into(), format!("http://{address}/image"), String::new(), false,
+      String::new(), "image".into(), HashMap::new(),
+    );
+    tauri::async_runtime::block_on(async {
+      let response = load().await.unwrap();
+      assert_eq!(STANDARD.decode(response.body.as_str().unwrap()).unwrap(), [3, 2, 1]);
+      let error = load().await.err().unwrap();
+      assert!(error.contains("超过"));
+    });
+    responder.join().unwrap();
+  }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PawchiveProbe {
+  status: u16,
+  retry_after: Option<String>,
+  response_date: Option<String>,
+  download_policy_denied: bool,
+}
+
+pub(crate) fn is_pawchive_host(host: &str) -> bool {
+  matches!(host, "pawchive.pw" | "img.pawchive.pw" | "file.pawchive.pw") ||
+    host.strip_suffix(".pawchive.pw")
+      .and_then(|node| node.strip_prefix('n'))
+      .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+#[tauri::command]
+pub async fn pawchive_probe_original(
+  url: String,
+  proxy_url: String,
+  aria_version: String,
+) -> Result<PawchiveProbe, &'static str> {
+  let url = reqwest::Url::parse(&url).map_err(|_| "invalid_original")?;
+  let allowed_host = url.host_str().is_some_and(is_pawchive_host);
+  if url.scheme() != "https"
+    || !allowed_host
+    || url.port_or_known_default() != Some(443)
+    || !url.username().is_empty()
+    || url.password().is_some()
+    || !url.path().starts_with("/data/")
+  {
+    return Err("invalid_original");
+  }
+  let mut builder = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
+    .timeout(std::time::Duration::from_secs(5))
+    .no_proxy();
+  if !proxy_url.is_empty() {
+    builder = builder.proxy(reqwest::Proxy::all(proxy_url).map_err(|_| "invalid_proxy")?);
+  }
+  let client = builder.build().map_err(|_| "client_error")?;
+  if aria_version.len() > 32 || aria_version.split('.').count() != 3 ||
+    !aria_version.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+  {
+    return Err("invalid_aria_version");
+  }
+  let mut response = client.get(url)
+    .header(reqwest::header::USER_AGENT, format!("aria2/{}", aria_version))
+    .header(reqwest::header::ACCEPT_ENCODING, "identity")
+    .header(reqwest::header::ACCEPT, "*/*")
+    .send().await.map_err(|err| {
+      if err.is_timeout() { "timeout" }
+      else if err.is_connect() { "connection_failed" }
+      else { "request_failed" }
+    })?;
+  let read_header = |name| response.headers().get(name)
+    .and_then(|value| value.to_str().ok())
+    .filter(|value| value.len() <= 128)
+    .map(str::to_owned);
+  let status = response.status().as_u16();
+  let retry_after = read_header(reqwest::header::RETRY_AFTER);
+  let response_date = read_header(reqwest::header::DATE);
+  let download_policy_denied = if status == 403 {
+    // Only inspect the beginning of the error response. Never read image data.
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(2), response.chunk()).await,
+      Ok(Ok(Some(chunk))) if {
+        let head = String::from_utf8_lossy(&chunk[..chunk.len().min(2048)]).to_ascii_lowercase();
+        head.contains("identifiable user agent") && head.contains("download tools")
+      })
+  } else {
+    false
+  };
+  Ok(PawchiveProbe { status, retry_after, response_date, download_policy_denied })
+}
+
+static PROXY_WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn system_proxy_watch_active() -> bool {
+  PROXY_WATCHING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+// 只监听原本每秒读取的注册表项。没有变化时线程阻塞，不占用异步执行器。
+pub fn watch_system_proxy(app: tauri::AppHandle) {
+  use std::sync::atomic::Ordering;
+  use tauri::Manager;
+  use windows_sys::Win32::System::Registry::{RegNotifyChangeKeyValue, REG_NOTIFY_CHANGE_LAST_SET};
+  let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+    r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    winreg::enums::KEY_NOTIFY,
+  ) else { return };
+  let _ = std::thread::Builder::new().name("proxy-watch".into()).spawn(move || {
+    PROXY_WATCHING.store(true, Ordering::Release);
+    loop {
+      // SAFETY: key lives for the thread lifetime. Synchronous mode takes no event handle.
+      let result = unsafe {
+        RegNotifyChangeKeyValue(key.raw_handle() as _, 0, REG_NOTIFY_CHANGE_LAST_SET, 0, 0)
+      };
+      if result != 0 {
+        PROXY_WATCHING.store(false, Ordering::Release);
+        let _ = app.emit_to("main", "system-proxy-changed", false);
+        break;
+      }
+      let _ = app.emit_to("main", "system-proxy-changed", true);
+    }
+  });
 }
 
 #[tauri::command]
@@ -252,6 +514,7 @@ const RUN_VALUE_NAME: &str = "P-Spider";
 /// 设置开机自启动（写入当前用户 Run 注册表键）
 #[tauri::command]
 pub fn set_auto_start(enabled: bool) -> Result<bool, String> {
+  if cfg!(windows) { return Ok(enabled); }
   let hkcu = RegKey::predef(HKEY_CURRENT_USER);
   let run_key = hkcu
     .create_subkey(RUN_KEY_PATH)

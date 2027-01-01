@@ -19,6 +19,7 @@ const MAX_IMAGE_CONCURRENCY = 4;
 const MAX_VIDEO_CONCURRENCY = 2;
 /** 批量检查缓存命中时单次 IPC 的最大条目数 */
 const PREFETCH_CHUNK = 800;
+const MAX_MEMORY_THUMB_ENTRIES = 4096;
 
 /** path → 已生成的缩略图 asset URL（会话级） */
 const memoryCache = new Map<string, string>();
@@ -26,6 +27,24 @@ const memoryCache = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
 /** 已确认磁盘无缓存的路径（避免重复 IPC 查询；生成成功 / 清理缓存时移除） */
 const knownMissing = new Set<string>();
+
+function rememberThumb(filePath: string, url: string): void {
+  knownMissing.delete(filePath);
+  memoryCache.delete(filePath);
+  memoryCache.set(filePath, url);
+  const oldest = memoryCache.keys().next().value;
+  if (memoryCache.size > MAX_MEMORY_THUMB_ENTRIES && oldest !== undefined)
+    memoryCache.delete(oldest);
+}
+
+function rememberMissing(filePath: string): void {
+  if (memoryCache.has(filePath)) return;
+  knownMissing.delete(filePath);
+  knownMissing.add(filePath);
+  const oldest = knownMissing.values().next().value;
+  if (knownMissing.size > MAX_MEMORY_THUMB_ENTRIES && oldest !== undefined)
+    knownMissing.delete(oldest);
+}
 
 /** 简单的并发限流池：释放时把槽位直接交给下一个等待者 */
 function createLimiter(limit: number) {
@@ -168,8 +187,8 @@ async function checkCachedBatch(paths: string[]): Promise<void> {
       });
       chunk.forEach((p, idx) => {
         const hit = hits?.[idx];
-        if (hit) memoryCache.set(p, toAssetUrl(hit));
-        else knownMissing.add(p);
+        if (hit) rememberThumb(p, toAssetUrl(hit));
+        else rememberMissing(p);
       });
     } catch (err) {
       log().warn('check_cached_thumbs failed', err);
@@ -185,14 +204,17 @@ export async function prefetchCachedThumbs(paths: string[]): Promise<void> {
 
 /** 同步读取已命中的缩略图 URL（未命中/未检查返回 null） */
 export function peekCachedThumbUrl(filePath: string): string | null {
-  return memoryCache.get(filePath) ?? null;
+  const cached = memoryCache.get(filePath);
+  if (!cached) return null;
+  rememberThumb(filePath, cached);
+  return cached;
 }
 
 /** 读取已缓存的缩略图 URL（不存在返回 null，不触发生成） */
 export async function getCachedThumbUrl(
   filePath: string,
 ): Promise<string | null> {
-  const cached = memoryCache.get(filePath);
+  const cached = peekCachedThumbUrl(filePath);
   if (cached) return cached;
   if (knownMissing.has(filePath)) return null;
   try {
@@ -207,11 +229,11 @@ export async function getCachedThumbUrl(
       ]) {
         if (await fs.exists(p)) {
           const url = toAssetUrl(p);
-          memoryCache.set(filePath, url);
+          rememberThumb(filePath, url);
           return url;
         }
       }
-      knownMissing.add(filePath);
+      rememberMissing(filePath);
     }
   } catch (err) {
     log().warn('getCachedThumbUrl failed', filePath, err);
@@ -273,8 +295,7 @@ export async function generateImageThumbUrl(
         await generateViaCanvas(filePath, out);
       }
       const url = toAssetUrl(out);
-      memoryCache.set(filePath, url);
-      knownMissing.delete(filePath);
+      rememberThumb(filePath, url);
       return url;
     } catch (err) {
       // 失败（格式不支持/过大/损坏）→ 返回 null，调用方回退显示原图
@@ -317,8 +338,7 @@ export async function generateVideoThumbUrl(
         size: MAX_THUMB_SIZE,
       });
       const url = toAssetUrl(out);
-      memoryCache.set(filePath, url);
-      knownMissing.delete(filePath);
+      rememberThumb(filePath, url);
       return url;
     } catch (err) {
       log().warn('generateVideoThumbUrl failed', filePath, err);
@@ -425,8 +445,7 @@ export async function cacheThumbFromUrl(
     const out = joinPath(dir, rel);
     await ensureDir(out.slice(0, out.lastIndexOf(sepOf(dir))));
     await fs.writeBinaryFile(out, new Uint8Array(bytes));
-    memoryCache.set(filePath, toAssetUrl(out));
-    knownMissing.delete(filePath);
+    rememberThumb(filePath, toAssetUrl(out));
     return true;
   } catch (err) {
     log().warn('cacheThumbFromUrl failed', url, err);

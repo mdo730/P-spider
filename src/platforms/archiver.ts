@@ -30,7 +30,7 @@ function resolveMediaType(url: string): MediaType {
 }
 
 function toPlatformMedia(
-  att: { name?: string; path?: string; preview_only?: boolean },
+  att: { name?: string; path?: string; server?: string; preview_only?: boolean },
   config: ArchiverAdapterConfig,
 ): PlatformMedia | null {
   if (!att?.path) return null;
@@ -40,13 +40,22 @@ function toPlatformMedia(
     ? `${config.thumbRoot}/thumbnail/data${att.path}`
     : url;
   const previewOnly = att.preview_only === true;
+  // Keep the canonical URL for history and use the attachment node for the transfer.
+  let originalDownloadUrl = url;
+  if (config.source === 'pawchive' && typeof att.server === 'string' &&
+      /^https:\/\/n[0-9]+\.pawchive\.pw\/?$/i.test(att.server)) {
+    const original = new URL(att.server);
+    original.pathname = '/data' + att.path;
+    if (att.name) original.searchParams.set('f', att.name);
+    originalDownloadUrl = original.href;
+  }
   return {
     id: att.name || att.path,
     type: resolveMediaType(att.path),
     url,
     thumbUrl,
     // preview_only 附件原图未归档（404），退而下载缩略图（img.pawchive.pw 保留原格式）
-    downloadUrl: previewOnly ? thumbUrl : url,
+    downloadUrl: previewOnly ? thumbUrl : originalDownloadUrl,
     fileName: att.name || att.path.split('/').pop() || att.path,
     previewOnly,
   };

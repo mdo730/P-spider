@@ -1,5 +1,7 @@
 # P-Spider 项目维护说明
 
+> 在 `dev/2.0-r8` 上先读 [R8-HANDOFF.md](R8-HANDOFF.md)。本分支用隔离的测试档案，默认只做静态检查和无界面测试。需要本地绿色包时用 `scripts/build-r8.ps1`。以下稳定版的安装、版本号和发布步骤不适用于本轮。
+
 > 本项目 fork 自 `MiningCattiva/x-spider`（GPL-3.0），改名 P-Spider，并新增了订阅、统计、时间流等自定义功能。
 
 ## 常用命令

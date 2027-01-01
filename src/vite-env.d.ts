@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+declare const MOEYO_SEED_INFO: { count: number; fetchedAt: number };
 declare const PACKAGE_JSON_VERSION: string;
 declare const PACKAGE_JSON_LICENSE: string;
 interface ILogger {

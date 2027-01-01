@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import {
-  readLibraryVisualTags,
   requestLibraryVisionStop,
   runLibraryVision,
 } from '../services/library-visual';
@@ -37,8 +36,7 @@ export const useLibraryVisionStore = create<LibraryVisionStore>((set, get) => ({
     });
     void (async () => {
       try {
-        const existing = await readLibraryVisualTags();
-        await runLibraryVision(paths, (p) => set({ progress: p }), existing);
+        await runLibraryVision(paths, (p) => set({ progress: p }));
       } catch (err: unknown) {
         log().error('本地库视觉识别失败', err);
       } finally {

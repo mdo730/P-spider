@@ -6,6 +6,7 @@ import { AriaStatus } from '../utils/aria2';
 import { readAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
 import { useSettingsStore } from '../stores/settings';
 import { useDownloadStore } from '../stores/download';
+import { batchKey } from '../utils/download-batches';
 import { useSubscriptionStore } from '../stores/subscription';
 
 export interface SnapshotTarget {
@@ -36,6 +37,9 @@ export function describeSubscription(sub: Subscription) {
     enabled: sub.enabled,
     status: sub.status,
     lastCheckedAt: sub.lastCheckedAt,
+    lastCheckSucceededAt: sub.lastCheckSucceededAt,
+    lastCheckFailedAt: sub.lastCheckFailedAt,
+    lastNewWorkAt: sub.lastNewWorkAt,
     intervalMinutes: sub.intervalMin,
     observationOnly: sub.observe ?? false,
     error: diagnosticText(sub.errorMessage),
@@ -96,7 +100,9 @@ export function createAgentSnapshot(
   }
 
   if (page.id === 'download-management') {
-    const { currentTab, downloadTasks } = useDownloadStore.getState();
+    const { currentTab, downloadTasks: all } = useDownloadStore.getState();
+    const batch = context.queueFilter?.batch;
+    const downloadTasks = batch ? all.filter((item) => batchKey(item) === batch) : all;
     const selected =
       target?.tab === currentTab
         ? downloadTasks.find((item) => item.gid === targetId)

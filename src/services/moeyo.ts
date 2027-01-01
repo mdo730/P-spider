@@ -1,4 +1,4 @@
-import { fs, path } from '@tauri-apps/api';
+import { fs, invoke, path } from '@tauri-apps/api';
 import dayjs from 'dayjs';
 import MediaType from '../enums/MediaType';
 import { PlatformMedia, PlatformPost } from '../platforms';
@@ -80,8 +80,6 @@ export interface MoeyoProgress {
   done: number;
 }
 
-/** 内置站点清单种子：首启/无本地缓存时初始化（懒加载） */
-let MOEYO_SITE_SEED: MoeyoSiteCache | null = null;
 /** 内置 hpoi 绑定种子（离线批量匹配结果）：postId → 紧凑快照（懒加载） */
 let MOEYO_HPOI_SEED: Record<
   string,
@@ -97,18 +95,26 @@ let MOEYO_HPOI_SEED: Record<
   }
 > = {};
 
-let seedsLoaded = false;
-/** 按需加载大 seed（只在使用 moeyo 数据时调用一次） */
-async function ensureSeeds(): Promise<void> {
-  if (seedsLoaded) return;
-  seedsLoaded = true;
+// 时间流只读文章清单。列表和本地文章另取绑定数据，并发调用共用在途请求。
+let hpoiReady: Promise<void> | undefined;
+function ensureHpoiSeed(): Promise<void> {
+  return (hpoiReady ??= import('../data/moeyo-hpoi.json')
+    .then(({ default: data }) => {
+      MOEYO_HPOI_SEED = data as unknown as typeof MOEYO_HPOI_SEED;
+    })
+    .catch((err) => {
+      hpoiReady = undefined;
+      log().warn('加载 moeyo 绑定失败', err);
+    }));
+}
+
+async function loadSiteSeed(): Promise<MoeyoSiteCache | null> {
   try {
-    MOEYO_SITE_SEED = (await import('../data/moeyo-site-seed.json'))
+    return (await import('../data/moeyo-site-seed.json'))
       .default as unknown as MoeyoSiteCache;
-    MOEYO_HPOI_SEED = (await import('../data/moeyo-hpoi.json'))
-      .default as unknown as typeof MOEYO_HPOI_SEED;
   } catch (err) {
-    log().warn('加载 moeyo 种子失败', err);
+    log().warn('加载 moeyo 站点清单失败', err);
+    return null;
   }
 }
 
@@ -141,15 +147,31 @@ function resolveHpoi(
 }
 
 function truncateTitle(title: string): string {
+  if (title.length <= MAX_TITLE) return title;
   const arr = [...title];
   return arr.length > MAX_TITLE ? arr.slice(0, MAX_TITLE).join('') : title;
 }
 
-/** 帖子相对 saveDirBase 的目录（与下载管线一致：moeyo/<日期 标题>） */
-export function moeyoRelDir(title: string, date?: string): string {
-  const prefix = date ? dayjs(date).format('YYYY-MM-DD') : '';
+// WordPress 的无时区本地时间。带偏移、异常日期等仍由 dayjs 处理。
+function postDay(date?: string): string {
+  if (!date) return '';
+  if (/^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(date)) {
+    const local = new Date(date);
+    if (local.getFullYear() === Number(date.slice(0, 4)) &&
+        local.getMonth() + 1 === Number(date.slice(5, 7)) &&
+        local.getDate() === Number(date.slice(8, 10))) return date.slice(0, 10);
+  }
+  return dayjs(date).format('YYYY-MM-DD');
+}
+
+function postDirectory(title: string, prefix: string): string {
   const name = unicodeFilenamify(truncateTitle(title));
   return `${MOEYO_AUTHOR}/${`${prefix} ${name}`.trim()}`;
+}
+
+/** 帖子相对 saveDirBase 的目录（与下载管线一致：moeyo/<日期 标题>） */
+export function moeyoRelDir(title: string, date?: string): string {
+  return postDirectory(title, postDay(date));
 }
 
 const getJson = createSiteJsonGetter({
@@ -175,26 +197,25 @@ const REVIEW_CATEGORY_NAMES = [
   'プレスリリース',
 ];
 
-export async function fetchCategories(): Promise<{
+export function fetchCategories() {
+  return resolveCategories();
+}
+
+async function resolveCategories(existing?: MoeyoSiteCache | null): Promise<{
   cats: Map<number, MoeyoCategory>;
   alias: Map<number, number>;
 }> {
-  // 0) 优先用本地站点缓存 / 内置种子里的分类与 alias（精简结果是固定的，不必每次联网）
+  // 复用本次刷新已读取的清单，避免再次解析全站缓存。
   try {
-    const cache = await readSiteCache();
-    const catsSrc = cache?.categories?.length
-      ? cache.categories
-      : MOEYO_SITE_SEED?.categories;
+    const cache = existing === undefined ? await readSiteCache() : existing;
+    const fallback = cache?.categories?.length && cache.categoryAlias
+      ? null : await loadSiteSeed();
+    const catsSrc = cache?.categories?.length ? cache.categories : fallback?.categories;
     if (catsSrc?.length) {
       const cats = new Map<number, MoeyoCategory>(
         catsSrc.map((c) => [c.id, { ...c }]),
       );
-      const aliasSrc =
-        (cache?.categoryAlias as Record<string, number> | undefined) ||
-        (MOEYO_SITE_SEED?.categoryAlias as
-          | Record<string, number>
-          | undefined) ||
-        {};
+      const aliasSrc = cache?.categoryAlias || fallback?.categoryAlias || {};
       const alias = new Map<number, number>(
         Object.entries(aliasSrc).map(([k, v]) => [Number(k), Number(v)]),
       );
@@ -596,8 +617,14 @@ async function syncSiteTags(
   interface Entry {
     postId: string;
     title: string;
-    date: string;
+    day: string;
+    year: string;
     categoryIds: number[];
+  }
+  function stamp(date: string) {
+    const day = postDay(date);
+    const year = day === 'Invalid Date' ? day : day.slice(0, 4);
+    return { day, year };
   }
   const seen = new Set<string>();
   const entries: Entry[] = [];
@@ -606,7 +633,7 @@ async function syncSiteTags(
     entries.push({
       postId: String(p.id),
       title: p.title,
-      date: p.date,
+      ...stamp(p.date),
       categoryIds: p.categoryIds,
     });
   }
@@ -617,7 +644,7 @@ async function syncSiteTags(
     entries.push({
       postId: id,
       title: r.title,
-      date: r.date,
+      ...stamp(r.date),
       categoryIds: (r.categories || []).map((c) => c.id),
     });
   }
@@ -664,7 +691,7 @@ async function syncSiteTags(
   // 年份标签
   const yearNames = new Set<string>();
   for (const e of entries) {
-    const y = e.date ? dayjs(e.date).format('YYYY') : '';
+    const y = e.year;
     if (y) yearNames.add(y);
   }
   const yearRes = useMoeyoTagsStore
@@ -677,7 +704,7 @@ async function syncSiteTags(
   const relEntries: { relPath: string; tagIds: string[] }[] = [];
   let tagged = 0;
   for (const e of entries) {
-    const relPath = moeyoRelDir(e.title, e.date);
+    const relPath = postDirectory(e.title, e.day);
     const tagIds: string[] = [];
     const resolved = new Set<number>();
     for (const cid of e.categoryIds) resolved.add(alias.get(cid) ?? cid);
@@ -697,7 +724,7 @@ async function syncSiteTags(
       const id = catTagId.get(rid);
       if (id) tagIds.push(id);
     }
-    const y = e.date ? dayjs(e.date).format('YYYY') : '';
+    const y = e.year;
     if (y && yearRootId) {
       const id = yearRes[tagKeyOf(yearRootId, y)];
       if (id) tagIds.push(id);
@@ -707,16 +734,8 @@ async function syncSiteTags(
       tagged += 1;
     }
   }
-  // 标签关系「只增不减」会让旧规则残留 → 先清空所有标签的 paths 再重建
-  // 只清自动标签；用户手动标签的关联一律不动
-  {
-    const store = useMoeyoTagsStore.getState();
-    const cleared = store.tags.map((t) =>
-      t.origin === 'user' || !t.paths.length ? t : { ...t, paths: [] },
-    );
-    useMoeyoTagsStore.setState({ tags: cleared });
-  }
-  useMoeyoTagsStore.getState().applyFolderTags(relEntries);
+  // 一次提交自动标签的完整关系，保留手动标签。相同结果无需重写磁盘。
+  useMoeyoTagsStore.getState().replaceAutoPaths(relEntries);
 
   // 清理「分类」子树与「厂商」根下已过期的旧标签
   {
@@ -1004,7 +1023,7 @@ export async function listLocalPosts(
 ): Promise<MoeyoListItem[]> {
   const base = useSettingsStore.getState().download.saveDirBase || '';
   const baseDir = base.replace(/[\\/]+$/, '');
-  const records = await readMetaRecords();
+  const [records] = await Promise.all([readMetaRecords(), ensureHpoiSeed()]);
   records.sort((a, b) => (a.date < b.date ? 1 : -1));
   return await mapLimit(records, 8, async (r) => {
     const folderName = `${r.date.slice(0, 10)} ${unicodeFilenamify(
@@ -1076,9 +1095,7 @@ async function siteCachePath(): Promise<string> {
  * 把内置种子并进本地缓存：**以种子为准**（保证 id 为字符串等格式正确），
  * 本地只补种子没有的（如新近新增的文章）。合并后 fetchedAt 取较大值，保证只做一次。
  */
-function mergeSeed(obj: MoeyoSiteCache): MoeyoSiteCache {
-  const seed = MOEYO_SITE_SEED;
-  if (!seed) return obj;
+function mergeSeed(obj: MoeyoSiteCache, seed: MoeyoSiteCache): MoeyoSiteCache {
   const byId = new Map<string, MoeyoPost>(
     (seed.posts || []).map((p) => [String(p.id), p]),
   );
@@ -1101,7 +1118,6 @@ function mergeSeed(obj: MoeyoSiteCache): MoeyoSiteCache {
 }
 
 async function readSiteCache(): Promise<MoeyoSiteCache | null> {
-  await ensureSeeds();
   try {
     const file = await siteCachePath();
     if (await fs.exists(file)) {
@@ -1109,11 +1125,12 @@ async function readSiteCache(): Promise<MoeyoSiteCache | null> {
       if (obj?.posts) {
         // 本地比种子少、或比种子旧（含之前数字 id 的坏格式）→ 合并一次
         if (
-          MOEYO_SITE_SEED?.posts?.length &&
-          (obj.posts.length < MOEYO_SITE_SEED.posts.length ||
-            (obj.fetchedAt || 0) < (MOEYO_SITE_SEED.fetchedAt || 0))
+          obj.posts.length < MOEYO_SEED_INFO.count ||
+          (obj.fetchedAt || 0) < MOEYO_SEED_INFO.fetchedAt
         ) {
-          const merged = mergeSeed(obj);
+          const seed = await loadSiteSeed();
+          if (!seed?.posts?.length) return obj;
+          const merged = mergeSeed(obj, seed);
           await writeSiteCache(merged);
           return merged;
         }
@@ -1121,9 +1138,10 @@ async function readSiteCache(): Promise<MoeyoSiteCache | null> {
       }
     }
     // 本地无缓存 → 用内置站点种子初始化（新装秒开、离线可用；随后照常增量刷新）
-    if (MOEYO_SITE_SEED?.posts?.length) {
-      await writeSiteCache(MOEYO_SITE_SEED);
-      return MOEYO_SITE_SEED;
+    const seed = await loadSiteSeed();
+    if (seed?.posts?.length) {
+      await writeSiteCache(seed);
+      return seed;
     }
     return null;
   } catch (err) {
@@ -1134,7 +1152,7 @@ async function readSiteCache(): Promise<MoeyoSiteCache | null> {
 
 async function writeSiteCache(cache: MoeyoSiteCache): Promise<void> {
   try {
-    await fs.writeTextFile(await siteCachePath(), JSON.stringify(cache));
+    await invoke('write_site_json', { name: 'moeyo-site', json: JSON.stringify(cache) });
   } catch (err) {
     log().warn('写入站点缓存失败', err);
   }
@@ -1257,6 +1275,11 @@ async function listDownloadedFolderNames(
   return set;
 }
 
+async function yieldForInput() {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  await (scheduler?.yield?.() ?? new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
 async function buildItems(
   posts: MoeyoPost[],
   cats: Map<number, MoeyoCategory>,
@@ -1267,7 +1290,7 @@ async function buildItems(
   baseDir: string,
 ): Promise<MoeyoListItem[]> {
   const sorted = [...posts].sort((a, b) => (a.date < b.date ? 1 : -1));
-  return await mapLimit(sorted, 16, async (p) => {
+  const makeItem = async (p: MoeyoPost): Promise<MoeyoListItem> => {
     const folderName = `${p.date.slice(0, 10)} ${unicodeFilenamify(
       truncateTitle(p.title),
     )}`;
@@ -1301,7 +1324,15 @@ async function buildItems(
       coverUrl,
       hpoi: resolveHpoi(meta, p.id),
     };
-  });
+  };
+  const result: MoeyoListItem[] = [];
+  // 单次最多 16 路磁盘查询。大批无磁盘等待时也让出主线程。
+  const batchSize = 2048;
+  for (let i = 0; i < sorted.length; i += batchSize) {
+    await yieldForInput();
+    result.push(...await mapLimit(sorted.slice(i, i + batchSize), 16, makeItem));
+  }
+  return result;
 }
 
 function filterByCategories(
@@ -1323,7 +1354,7 @@ export async function loadCachedSitePosts(
 ): Promise<MoeyoListItem[] | null> {
   const base = useSettingsStore.getState().download.saveDirBase || '';
   const baseDir = base.replace(/[\\/]+$/, '');
-  const cache = await readSiteCache();
+  const [cache] = await Promise.all([readSiteCache(), ensureHpoiSeed()]);
   if (!cache) return null;
   const cats = new Map(cache.categories.map((c) => [c.id, c]));
   const metaRecords = await readMetaRecords();
@@ -1338,6 +1369,7 @@ export async function loadCachedSitePosts(
       Number(v),
     ]),
   );
+  await yieldForInput();
   await ensureTagsSynced(
     cache.posts,
     cats,
@@ -1387,9 +1419,9 @@ export async function refreshSitePosts(
 ): Promise<MoeyoListItem[]> {
   const base = useSettingsStore.getState().download.saveDirBase || '';
   const baseDir = base.replace(/[\\/]+$/, '');
-  const cache = await readSiteCache();
+  const [cache] = await Promise.all([readSiteCache(), ensureHpoiSeed()]);
   const metaRecords = await readMetaRecords();
-  const { cats, alias } = await fetchCategories();
+  const { cats, alias } = await resolveCategories(cache);
 
   let allPosts: MoeyoPost[];
   const featured = new Map<number, string>();

@@ -8,6 +8,7 @@ import { PlatformPost } from '../../platforms';
 import { useArchiverBrowseStore } from '../../stores/archiver-browse';
 import { useDownloadStore } from '../../stores/download';
 import { enqueueMegaDownloads, extractMegaLinks } from '../../services/mega';
+import { newDownloadBatch } from '../../utils/download-batches';
 import { InfiniteScroll } from '../InfiniteScroll';
 import {
   GridViewItemAction,
@@ -74,22 +75,24 @@ export const ArchiverGrid: React.FC = () => {
               return;
             }
             try {
-              if (medias.length > 0) {
-                await batchCreateDownloadTask(
+              const batch = newDownloadBatch();
+              const addedMedia = medias.length > 0
+                ? await batchCreateDownloadTask(
                   medias.map((media) => ({
                     source: post.source || 'pawchive',
                     post,
                     media,
                   })),
-                );
-              }
+                  batch,
+                ) : 0;
               const addedMega =
-                megaLinks.length > 0 ? enqueueMegaDownloads([post]) : 0;
+                megaLinks.length > 0 ? enqueueMegaDownloads([post], batch) : 0;
               const parts: string[] = [];
-              if (medias.length > 0) parts.push(`${medias.length} 个附件`);
+              if (addedMedia > 0) parts.push(`${addedMedia} 个附件`);
               if (addedMega > 0) parts.push(`MEGA ${addedMega} 个链接`);
               if (parts.length === 0) {
-                message.info('该帖的 MEGA 链接已在下载队列中');
+                // The shared queue already shows a summary for skipped Pawchive attachments.
+                if (medias.length === 0 && megaLinks.length) message.info('该帖的 MEGA 链接已在下载队列中');
                 return;
               }
               message.success(`已添加 ${parts.join(' + ')} 到下载队列`);

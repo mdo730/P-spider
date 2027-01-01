@@ -5,6 +5,14 @@ import fs from 'fs';
 const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf-8'));
 
 // https://vitejs.dev/config/
+// 只把判定本地缓存是否过旧所需的两个数交给前端。
+function moeyoSeedInfo() {
+  const { posts, fetchedAt } = JSON.parse(
+    fs.readFileSync('./src/data/moeyo-site-seed.json', 'utf-8'),
+  );
+  return { count: posts.length, fetchedAt };
+}
+
 export default defineConfig(async () => ({
   plugins: [react()],
 
@@ -23,6 +31,7 @@ export default defineConfig(async () => ({
   },
   define: {
     PACKAGE_JSON_VERSION: JSON.stringify(packageJson.version),
+    MOEYO_SEED_INFO: JSON.stringify(moeyoSeedInfo()),
     PACKAGE_JSON_LICENSE: JSON.stringify(packageJson.license),
   },
 }));

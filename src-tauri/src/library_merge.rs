@@ -120,7 +120,7 @@ fn entries(folder: &Path) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-fn digest(file: &Path) -> Result<(String, u64)> {
+pub(crate) fn digest(file: &Path) -> Result<(String, u64)> {
     let metadata = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
     if !metadata.is_file() || is_link(&metadata) {
         return Err("待核对文件已被替换。".into());
@@ -466,6 +466,14 @@ fn set_staging_writable(path: &Path, permissions: &fs::Permissions) -> Result<()
         .map_err(|e| e.to_string())
 }
 
+fn bump_visual_alias_version(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS visual_alias_version(revision INTEGER NOT NULL);
+         INSERT INTO visual_alias_version SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM visual_alias_version);
+         UPDATE visual_alias_version SET revision=revision+1;"
+    )
+}
+
 fn store_aliases(
     conn: &mut Connection,
     folders: &MergeFolders,
@@ -573,6 +581,7 @@ fn store_aliases(
                 )?;
             }
         }
+        bump_visual_alias_version(&tx)?;
         // External source roots are not download destinations.
         if source_root != download_root && !platform.is_empty() {
             tx.execute(

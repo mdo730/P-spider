@@ -33,6 +33,7 @@ function validateArgs(command: Command) {
     throw new Error('无效的操作参数。');
   const {
     id,
+    probe,
     page,
     query,
     status,
@@ -43,6 +44,9 @@ function validateArgs(command: Command) {
     rootId,
     offset,
     folderName,
+    postFolder,
+    groupIds,
+    keepName,
     destinationRootId,
     destinationName,
     planId,
@@ -75,6 +79,8 @@ function validateArgs(command: Command) {
       limit > 30)
   )
     throw new Error('无效的条数。');
+  if (method === 'diagnose_pawchive_download' && (!id || (probe !== undefined && typeof probe !== 'boolean')))
+    throw new Error('Pawchive 诊断参数无效。');
   if (method === 'open_page' && !page) throw new Error('操作缺少页面 ID。');
   if ((method === 'retry_download' || method === 'recheck_subscription') && !id)
     throw new Error('操作缺少记录 ID。');
@@ -97,11 +103,16 @@ function validateArgs(command: Command) {
     throw new Error('无效的分页位置。');
   }
   if (
-    (method === 'apply_library_author_merge' &&
+    ((method === 'apply_library_author_merge' || method === 'recycle_library_duplicate_files' || planId !== undefined) &&
       (typeof planId !== 'string' || !/^[A-Za-z0-9_-]{21}$/.test(planId))) ||
     (mode !== undefined && mode !== 'auto' && mode !== 'migration' && mode !== 'manual')
   ) throw new Error('合并方案 ID 或模式无效。');
-  for (const name of [folderName, destinationName]) {
+  if (groupIds !== undefined && (!Array.isArray(groupIds) ||
+      groupIds.length < 1 || groupIds.length > 5 ||
+      !groupIds.every((id) => Number.isInteger(id) && id >= 1 && id <= 10000))) {
+    throw new Error('查重组编号无效。');
+  }
+  for (const name of [folderName, destinationName, postFolder, keepName]) {
     if (
       name !== undefined &&
       (typeof name !== 'string' ||
@@ -125,6 +136,7 @@ function validateArgs(command: Command) {
   }
   return {
     id,
+    probe,
     page,
     query,
     status,
@@ -135,6 +147,9 @@ function validateArgs(command: Command) {
     rootId,
     offset,
     folderName,
+    postFolder,
+    groupIds,
+    keepName,
     destinationRootId,
     destinationName,
     planId,
@@ -144,6 +159,7 @@ function validateArgs(command: Command) {
     username,
   } as {
     id?: string;
+    probe?: boolean;
     page?: string;
     query?: string;
     status?: string;
@@ -154,6 +170,9 @@ function validateArgs(command: Command) {
     rootId?: string;
     offset?: number;
     folderName?: string;
+    postFolder?: string;
+    groupIds?: number[];
+    keepName?: string;
     destinationRootId?: string;
     destinationName?: string;
     planId?: string;
@@ -339,7 +358,7 @@ export function useAgentLiveBridge(selected: RefObject<SnapshotTarget | null>) {
           await fs.createDir(directory, { recursive: true });
           await writeRecord(directory, 'session.json', {
             session,
-            liveActionProtocol: 2,
+            liveActionProtocol: 4,
             expiresAt: now + 8000,
           });
           heartbeatAt = now + 3000;

@@ -4,7 +4,7 @@ import { DownloadList } from './DownloadList';
 export const TabError: React.FC = () => {
   return (
     <DownloadList
-      batchActions={['redownloadAll', 'deleteAll']}
+      batchActions={['retry', 'remove']}
       filter={(t) => ['error'].includes(t.status)}
     />
   );

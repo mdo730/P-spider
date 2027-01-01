@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 pub const ARCHIVE_NAME: &str = "library-merge-maps.json";
+mod undo;
+use undo::Alias;
+pub(crate) use undo::undo_batch;
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Backup {
@@ -133,6 +136,38 @@ pub fn import(
     backup: &Backup,
     dry_run: bool,
 ) -> Result<(usize, usize)> {
+    import_batch(data, legacy_root, current_root, backup, dry_run, None)
+}
+
+// 与映射在同一事务内提交，避免进程在 SQLite 提交后、文件日志清理前退出时误回退。
+pub(crate) fn batch_committed(data: &Path, token: &str) -> Result<bool> {
+    let db = data.join("library-merges.db");
+    if !db.try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| e.to_string())?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='import_receipt')",
+        [], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if !exists {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM import_receipt WHERE slot=1 AND token=?1)",
+        [token], |row| row.get(0),
+    ).map_err(|e| e.to_string())
+}
+
+pub(crate) fn import_batch(
+    data: &Path,
+    legacy_root: &str,
+    current_root: &str,
+    backup: &Backup,
+    dry_run: bool,
+    token: Option<&str>,
+) -> Result<(usize, usize)> {
     let total = backup.files.len()
         + backup.folders.len()
         + backup.directories.len()
@@ -165,13 +200,18 @@ pub fn import(
         .transpose()
         .map_err(|e| e.to_string())?;
     let mut added = 0;
-    let mut merge = |insert: &str,
+    let mut inserted = Vec::new();
+    let mut merge = |kind: Alias, insert: &str,
                      exists: &str,
                      values: &[&dyn ToSql],
                      key_count: usize|
      -> rusqlite::Result<()> {
         if let Some(tx) = &transaction {
-            added += tx.prepare_cached(insert)?.execute(values)?;
+            let changed = tx.prepare_cached(insert)?.execute(values)?;
+            added += changed;
+            if changed > 0 && token.is_some() {
+                inserted.push(undo::record(tx, kind)?);
+            }
         } else if let Some(conn) = &preview {
             let found: bool = conn
                 .prepare_cached(exists)?
@@ -204,6 +244,7 @@ pub fn import(
                 continue;
             }
             merge(
+                Alias::File,
                 "INSERT OR IGNORE INTO file_alias VALUES(?1,?2,?3,?4)",
                 "SELECT EXISTS(SELECT 1 FROM file_alias WHERE old_norm=?1)",
                 params![old, new_path, new_norm, file_name],
@@ -219,6 +260,7 @@ pub fn import(
                 continue;
             }
             merge(
+                Alias::Folder,
                 "INSERT OR IGNORE INTO folder_alias VALUES(?1,?2,?3)",
                 "SELECT EXISTS(SELECT 1 FROM folder_alias WHERE root=?1 AND old_name=?2)",
                 params![root_key, norm(old), target],
@@ -236,6 +278,7 @@ pub fn import(
             }
             let path = target.to_string_lossy();
             merge(
+                Alias::Directory,
                 "INSERT OR IGNORE INTO directory_alias VALUES(?1,?2,?3,?4)",
                 "SELECT EXISTS(SELECT 1 FROM directory_alias WHERE root=?1 AND old_path=?2)",
                 params![root_key, norm(old), path, norm(&path)],
@@ -252,6 +295,7 @@ pub fn import(
                 continue;
             }
             merge(
+                Alias::Account,
                 "INSERT OR IGNORE INTO account_alias VALUES(?1,?2,?3,?4,?5,?6)",
                 "SELECT EXISTS(SELECT 1 FROM account_alias WHERE root=?1 AND platform=?2 AND kind=?3 AND value=?4)",
                 params![root_key, platform, kind, value.to_lowercase(), id, target], 4,
@@ -281,6 +325,7 @@ pub fn import(
                 }
             }
             merge(
+                Alias::Scope,
                 "INSERT OR IGNORE INTO folder_route_platform VALUES(?1,?2,?3)",
                 if preview_has_scopes {
                     "SELECT EXISTS(SELECT 1 FROM folder_route_platform WHERE root=?1 AND old_name=?2)"
@@ -295,6 +340,16 @@ pub fn import(
     };
     run().map_err(|e| e.to_string())?;
     if let Some(tx) = transaction {
+        if added > 0 && !backup.files.is_empty() {
+            super::bump_visual_alias_version(&tx).map_err(|e| e.to_string())?;
+        }
+        if let Some(token) = token {
+            undo::save(&tx, token, &inserted)?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS import_receipt(slot INTEGER PRIMARY KEY,token TEXT NOT NULL)")
+                .map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO import_receipt VALUES(1,?1)", [token])
+                .map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
     }
     Ok((added, total - added))

@@ -3,7 +3,7 @@
  */
 
 // eslint-disable-next-line no-control-regex
-const filenameReservedRegex = () => /[<>:"/\\|?*\u0000-\u001F]/;
+const filenameReservedRegex = /[<>:"/\\|?*\u0000-\u001F]/g;
 const windowsReservedNameRegex = () => /^(con|prn|aux|nul|com\d|lpt\d)$/i;
 
 export function unicodeCharAt(string: string, index: number) {
@@ -66,12 +66,6 @@ export function unicodeFilenamify(str: string) {
   if (windowsReservedNameRegex().test(str)) {
     return str + '!';
   }
-  return unicodeSplit(str)
-    .map((char) => {
-      if (filenameReservedRegex().test(char)) {
-        return '!';
-      }
-      return char;
-    })
-    .join('');
+  // 所有禁用字符都在 ASCII 范围内，替换不会拆开代理对。
+  return str.replace(filenameReservedRegex, '!');
 }

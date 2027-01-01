@@ -1,5 +1,7 @@
 # P-Spider
 
+> **当前分支为 P-Spider 2.0 导航测试版 r8**，尚未正式发布。请先看[开发交接与本地打包](R8-HANDOFF.md)和[测试版使用指南](docs/navigation-guide.md)。下方稳定版下载链接不包含此分支的改动。
+
 ![操作系统](https://img.shields.io/badge/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F-Windows-yellow)
 
 多平台内容下载器：**X（推特）**媒体下载 + **Pawchive** 归档站（Patreon / Fanbox / Discord）+ **pixiv** 插画下载与订阅，以及 **fig-memo / moeyo 手办资讯**订阅与本地标签管理；支持统计、时间流、本地库。

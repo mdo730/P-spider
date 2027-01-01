@@ -311,29 +311,15 @@ mod tests {
   use super::*;
 
   #[test]
+  #[ignore = "requires PSPIDER_WD14_MODEL_DIR with model.onnx and selected_tags.csv"]
   fn infer_probe() {
-    let base = r"E:\OPENCODE\ainimte\ComfyUI\custom_nodes\ComfyUI-WD14-Tagger\models";
-    let model = std::path::Path::new(base).join("wd-v1-4-moat-tagger-v2.onnx");
-    let csv = std::path::Path::new(base).join("wd-v1-4-moat-tagger-v2.csv");
-    let mut m = Wd14Model::load(&model, &csv).expect("load");
-
-    let dir = std::path::Path::new(r"F:\twitterdownload\fig-memo");
-    let mut target = None;
-    'outer: for e in std::fs::read_dir(dir).unwrap().flatten() {
-      if e.path().is_dir() {
-        for f in std::fs::read_dir(e.path()).unwrap().flatten() {
-          let p = f.path();
-          if p.extension().map(|x| x == "jpg").unwrap_or(false) {
-            target = Some(p);
-            break 'outer;
-          }
-        }
-      }
-    }
-    let p = target.expect("no image");
-    println!("IMG={}", p.display());
-    let tags = m.tag(&p, 0.35, 0.85).expect("tag");
-    println!("TAGS={}", tags.join(", "));
+    let base = std::path::PathBuf::from(
+      std::env::var_os("PSPIDER_WD14_MODEL_DIR").expect("WD14 model directory"),
+    );
+    let mut m = Wd14Model::load(&base.join("model.onnx"), &base.join("selected_tags.csv"))
+      .expect("load");
+    let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/Square310x310Logo.png");
+    let tags = m.tag(&image, 0.35, 0.85).expect("tag");
     assert!(!tags.is_empty());
   }
 }

@@ -29,6 +29,7 @@ import {
 } from '../platforms';
 import { toPlatformMedia, toPlatformPost } from '../platforms/twitter';
 import { useAppStateStore } from './app-state';
+import { useSettingsStore } from './settings';
 import {
   CreateDownloadTaskParams,
   onTaskCompleted,
@@ -53,6 +54,7 @@ import {
 } from '../services/pixiv';
 import { downloadPixivWork } from '../services/pixiv-download';
 import { enqueueMegaDownloads } from '../services/mega';
+import { newDownloadBatch } from '../utils/download-batches';
 
 /**
  * 各站点独立限流参数：X / pawchive / pixiv 是**不同站点**，可并行检测、互不占用并发槽
@@ -62,7 +64,7 @@ const SOURCE_THROTTLE: Record<string, { limit: number; gapMs: number }> = {
   // X：串行 + 间隔（X 对 UserByScreenName 限流极严，并发极易触发风控返回 HTML/空）
   twitter: { limit: 1, gapMs: 700 },
   // 归档站直连：并发 2、间隔 600ms
-  pawchive: { limit: 2, gapMs: 600 },
+  pawchive: { limit: 1, gapMs: 1200 },
   // pixiv：并发 2、间隔 1000ms（官方限速较严）
   pixiv: { limit: 2, gapMs: 1000 },
 };
@@ -450,16 +452,75 @@ export const useSubscriptionStore = create(
  * - twitter：原逻辑，走 twitter/api，新推文自动下载
  * - pawchive：走适配器（目录结构：saveDirBase/创作者名/帖子标题）
  */
+const checksInFlight = new Map<string, Promise<{ downloaded: number }>>();
+
 export async function checkSubscription(
   sub: Subscription,
 ): Promise<{ downloaded: number }> {
-  if (sub.source === 'twitter') {
-    return checkTwitterSubscription(sub);
+  const inFlight = checksInFlight.get(sub.id);
+  if (inFlight) return inFlight;
+  const current = useSubscriptionStore.getState().subscriptions.find(
+    (entry) => entry.id === sub.id,
+  );
+  if (!current) return { downloaded: 0 };
+
+  const run = Promise.resolve().then(() => {
+    if (current.source === 'twitter') return checkTwitterSubscription(current);
+    if (current.source === 'pixiv') return checkPixivSubscription(current);
+    return checkArchiverSubscription(current);
+  });
+  checksInFlight.set(sub.id, run);
+  try {
+    return await run;
+  } finally {
+    checksInFlight.delete(sub.id);
   }
-  if (sub.source === 'pixiv') {
-    return checkPixivSubscription(sub);
-  }
-  return checkArchiverSubscription(sub);
+}
+
+/** 旧基线必须出现在本页，才能确认排在它之前且匹配规则的内容。 */
+function firstNewMatchingWork<T extends { id: string }>(
+  items: readonly T[],
+  baseline: string | undefined,
+  matches: (item: T) => boolean,
+): T | undefined {
+  if (!baseline) return undefined;
+  const index = items.findIndex((item) => item.id === baseline);
+  return index > 0 ? items.slice(0, index).find(matches) : undefined;
+}
+
+function newWorkRecord(
+  sub: Subscription,
+  work: { id: string } | undefined,
+  at: number,
+): Partial<Subscription> {
+  if (!work || work.id === sub.lastNewWorkId) return {};
+  return { lastNewWorkAt: at, lastNewWorkId: work.id };
+}
+
+function successfulCheck(at: number): Partial<Subscription> {
+  return { status: 'idle', lastCheckedAt: at, lastCheckSucceededAt: at };
+}
+
+function failedCheck(message: string, at: number): Partial<Subscription> {
+  return {
+    status: 'error',
+    errorMessage: message,
+    lastCheckedAt: at,
+    lastCheckFailedAt: at,
+  };
+}
+
+/** 入队失败仍沿用原来的 error 重试节奏，保留检查成功的独立记录。 */
+function failedAfterRefresh(
+  message: string,
+  refreshAt: number,
+): Partial<Subscription> {
+  return {
+    status: 'error',
+    errorMessage: `下载处理失败：${message}`,
+    lastCheckedAt: Date.now(),
+    lastCheckSucceededAt: refreshAt,
+  };
 }
 
 /**
@@ -499,6 +560,9 @@ async function checkTwitterSubscription(
   }
 
   update({ status: 'running', errorMessage: undefined });
+  let refreshAt: number | undefined;
+  let discovery: Partial<Subscription> = {};
+  let retweetFailure: { message: string; at: number } | undefined;
 
   try {
     const user = await getUser(sub.username);
@@ -511,10 +575,25 @@ async function checkTwitterSubscription(
       ),
     );
 
+    const mode = retweetModeOf(sub);
+    if (mode !== 'off') {
+      try {
+        await syncSubscriptionRetweets(sub, user);
+      } catch (err) {
+        log().warn('同步转贴失败', { id: sub.id, err: errorInfo(err) });
+        retweetFailure = {
+          message: `部分检查失败，转贴未同步：${getErrorMessage(err) || '未知原因'}`,
+          at: Date.now(),
+        };
+      }
+    }
+    if (!retweetFailure) refreshAt = Date.now();
+
     if (!twitterPosts || twitterPosts.length === 0) {
       update({
-        status: 'idle',
-        lastCheckedAt: Date.now(),
+        ...(retweetFailure
+          ? failedCheck(retweetFailure.message, retweetFailure.at)
+          : successfulCheck(refreshAt ?? Date.now())),
         displayName: user.name,
         avatar: user.avatar,
       });
@@ -523,12 +602,17 @@ async function checkTwitterSubscription(
 
     // 取第一条（最新）作为新基线
     const newestId = twitterPosts[0].id;
+    if (mode !== 'only') {
+      const work = firstNewMatchingWork(twitterPosts, sub.lastTweetId, (post) =>
+        (post.medias || []).some((media) => sub.mediaTypes.includes(media.type)),
+      );
+      discovery = newWorkRecord(sub, work, Date.now());
+    }
 
     // 是否有新推文：最新一条推文与上次基线不同即视为有新内容
     const isNew = newestId !== sub.lastTweetId;
 
     let downloaded = 0;
-    const mode = retweetModeOf(sub);
 
     // 「仅转推」模式：不下载任何内容，只把转贴收进时间流
     // 超级旁观者：跳过自动下载（仍更新基线，时间流照常）
@@ -570,25 +654,17 @@ async function checkTwitterSubscription(
             count: paramsList.length,
           });
         } else {
-          await batchCreateDownloadTask(paramsList);
-          downloaded = paramsList.length;
+          downloaded = await batchCreateDownloadTask(paramsList);
         }
       }
     }
 
-    // 转贴：off 不抓；include / only 都抓该用户的转贴进时间流（转贴从不下载）
-    if (mode !== 'off') {
-      try {
-        await syncSubscriptionRetweets(sub, user);
-      } catch (err) {
-        log().warn('同步转贴失败', { id: sub.id, err: errorInfo(err) });
-      }
-    }
-
     update({
-      status: 'idle',
+      ...(retweetFailure
+        ? failedCheck(retweetFailure.message, retweetFailure.at)
+        : successfulCheck(refreshAt ?? Date.now())),
       lastTweetId: newestId,
-      lastCheckedAt: Date.now(),
+      ...discovery,
       displayName: user.name,
       avatar: user.avatar,
       downloadedCount: sub.downloadedCount + downloaded,
@@ -601,6 +677,20 @@ async function checkTwitterSubscription(
       id: sub.id,
       err: errorInfo(err),
     });
+    if (refreshAt !== undefined) {
+      update({
+        ...failedAfterRefresh(getErrorMessage(err) || '未知原因', refreshAt),
+        ...discovery,
+      });
+      return { downloaded: 0 };
+    }
+    if (retweetFailure) {
+      update({
+        ...failedCheck(retweetFailure.message, retweetFailure.at),
+        ...discovery,
+      });
+      return { downloaded: 0 };
+    }
     const resetAt = (err as { rateLimitReset?: number })?.rateLimitReset;
     let message = getErrorMessage(err) || '未知原因';
     if (resetAt && resetAt > Date.now()) {
@@ -611,12 +701,7 @@ async function checkTwitterSubscription(
       });
       message = `X 限流，${hm} 后重试`;
     }
-    update({
-      status: 'error',
-      // 关键：失败也要记时间，否则调度器每秒都判定「从未检查过」而无限重试
-      lastCheckedAt: Date.now(),
-      errorMessage: message,
-    });
+    update(failedCheck(message, Date.now()));
     return { downloaded: 0 };
   }
 }
@@ -693,6 +778,8 @@ async function checkArchiverSubscription(
     updateSubscription(sub.id, patch);
 
   update({ status: 'running', errorMessage: undefined });
+  let refreshAt: number | undefined;
+  let discovery: Partial<Subscription> = {};
 
   try {
     const adapter = getAdapter(sub.source);
@@ -708,10 +795,11 @@ async function checkArchiverSubscription(
       ),
     );
 
+    refreshAt = Date.now();
+
     if (!enrichedPosts || enrichedPosts.length === 0) {
       update({
-        status: 'idle',
-        lastCheckedAt: Date.now(),
+        ...successfulCheck(refreshAt),
         displayName: creator.name || creator.username,
         avatar: creator.avatar,
       });
@@ -720,6 +808,14 @@ async function checkArchiverSubscription(
 
     // 取第一条（最新）作为新基线
     const newestId = enrichedPosts[0].id;
+    const work = firstNewMatchingWork(
+      enrichedPosts,
+      sub.lastTweetId,
+      (post) =>
+        (post.medias || []).some((media) => sub.mediaTypes.includes(media.type)) ||
+        (post.links?.length ?? 0) > 0,
+    );
+    discovery = newWorkRecord(sub, work, refreshAt);
 
     // 是否有新帖：最新一条与上次基线不同即视为有新内容
     const isNew = newestId !== sub.lastTweetId;
@@ -736,6 +832,7 @@ async function checkArchiverSubscription(
         const { batchCreateDownloadTask } = useDownloadStore.getState();
         const paramsList: CreateDownloadTaskParams[] = [];
         const linkOnlyPosts: PlatformPost[] = [];
+        const batch = newDownloadBatch();
         for (const post of newPosts) {
           const medias = (post.medias || []).filter((m) =>
             sub.mediaTypes.includes(m.type),
@@ -764,8 +861,7 @@ async function checkArchiverSubscription(
               },
             );
           } else {
-            await batchCreateDownloadTask(paramsList);
-            downloaded = paramsList.length;
+            downloaded = await batchCreateDownloadTask(paramsList, batch);
           }
         }
         for (const post of linkOnlyPosts) {
@@ -781,15 +877,15 @@ async function checkArchiverSubscription(
         }
         // 归档站帖内含 MEGA 网盘链接：后台串行下载到帖子目录的 mega/ 子夹
         if (sub.source === 'pawchive') {
-          enqueueMegaDownloads(newPosts);
+          enqueueMegaDownloads(newPosts, batch);
         }
       }
     }
 
     update({
-      status: 'idle',
+      ...successfulCheck(refreshAt),
       lastTweetId: newestId,
-      lastCheckedAt: Date.now(),
+      ...discovery,
       displayName: creator.name || creator.username,
       avatar: creator.avatar,
       downloadedCount: sub.downloadedCount + downloaded,
@@ -802,10 +898,12 @@ async function checkArchiverSubscription(
       id: sub.id,
       err: errorInfo(err),
     });
+    const message = getErrorMessage(err) || '未知原因';
     update({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      errorMessage: getErrorMessage(err) || '未知原因',
+      ...(refreshAt === undefined
+        ? failedCheck(message, Date.now())
+        : failedAfterRefresh(message, refreshAt)),
+      ...discovery,
     });
     return { downloaded: 0 };
   }
@@ -854,6 +952,16 @@ async function checkPixivSubscription(
   const update = (patch: Partial<Subscription>) =>
     updateSubscription(sub.id, patch);
 
+  // 缺少本地登录配置时未发起站点检查，只更新状态和调度时间。
+  if (!useSettingsStore.getState().pixiv?.refreshToken?.trim()) {
+    update({
+      status: 'error',
+      errorMessage: '未配置 pixiv refresh_token，请到「设置 → pixiv」填写',
+      lastCheckedAt: Date.now(),
+    });
+    return { downloaded: 0 };
+  }
+
   update({ status: 'running', errorMessage: undefined });
 
   const types: PixivWorkType[] =
@@ -865,10 +973,12 @@ async function checkPixivSubscription(
   try {
     const user = await fetchPixivUser(sub.username);
     const wantsPhoto = sub.mediaTypes.includes(MediaType.Photo);
+    const batch = newDownloadBatch();
     let downloaded = 0;
     const feedItems: ReturnType<typeof pixivWorkToFeedItem>[] = [];
     let newestIllust = sub.lastTweetId; // 插画 + 动图共用一个列表/基线
     let newestManga = sub.lastMangaId;
+    let foundNewWork = false;
 
     const run = async (listType: 'illust' | 'manga') => {
       const { works } = await fetchPixivWorks(sub.username, 0, listType);
@@ -876,6 +986,7 @@ async function checkPixivSubscription(
       const baseline =
         listType === 'illust' ? sub.lastTweetId : sub.lastMangaId;
       const newestId = works[0].id;
+      foundNewWork ||= Boolean(firstNewMatchingWork(works, baseline, matches));
       // 只保留勾选的作品类型（动图属于 illust 列表，需按 type 细分）
       const selected = works.filter(matches);
       feedItems.push(...selected.map((w) => pixivWorkToFeedItem(w, user)));
@@ -894,7 +1005,7 @@ async function checkPixivSubscription(
         ).filter(matches);
         for (const work of newWorks) {
           try {
-            downloaded += await downloadPixivWork(work);
+            downloaded += await downloadPixivWork(work, batch);
           } catch (err) {
             log().warn('pixiv 作品下载失败', { id: work.id, err });
           }
@@ -910,11 +1021,12 @@ async function checkPixivSubscription(
 
     if (feedItems.length > 0) await writeFeedItems(feedItems);
 
+    const refreshAt = Date.now();
     update({
-      status: 'idle',
+      ...successfulCheck(refreshAt),
       lastTweetId: newestIllust,
       lastMangaId: newestManga,
-      lastCheckedAt: Date.now(),
+      ...(foundNewWork ? { lastNewWorkAt: refreshAt } : {}),
       displayName: user.name,
       avatar: user.avatar,
       downloadedCount: sub.downloadedCount + downloaded,
@@ -927,11 +1039,7 @@ async function checkPixivSubscription(
       id: sub.id,
       err: errorInfo(err),
     });
-    update({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      errorMessage: getErrorMessage(err) || '未知原因',
-    });
+    update(failedCheck(getErrorMessage(err) || '未知原因', Date.now()));
     return { downloaded: 0 };
   }
 }

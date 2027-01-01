@@ -9,6 +9,7 @@ import { dialog } from '@tauri-apps/api';
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +27,8 @@ import {
   SAMPLE_LIBRARY_FOLDERS,
   SampleFolderDetail,
 } from '../components/library/SampleLibrary';
+import { onTaskCompleted } from '../stores/download';
+import { normalizePath } from '../stores/download-history';
 import { useRealGuideStore } from '../stores/real-guide';
 import {
   EMPTY_CATEGORIES,
@@ -44,7 +47,20 @@ import {
 } from '../utils/library';
 
 import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
+import { verifyLibraryVisualIndex } from '../services/library-visual';
 import { onAgentLibraryChanged } from '../services/agent-library';
+
+const libraryBrowseCache = new Map<string, { category: string; keyword: string }>();
+const NO_ROOT_FOLDERS: LibraryRootFolder[] = [];
+
+function rememberLibraryBrowse(rootId: string, change: { category?: string; keyword?: string }) {
+  const value = libraryBrowseCache.get(rootId);
+  libraryBrowseCache.delete(rootId);
+  libraryBrowseCache.set(rootId, {
+    category: ALL_CATEGORY_ID, keyword: '', ...value, ...change,
+  });
+  if (libraryBrowseCache.size > 16) libraryBrowseCache.delete(libraryBrowseCache.keys().next().value!);
+}
 
 /** 本地库：分类管理 saveDirBase 下的一级文件夹，浏览已下载媒体 */
 export const LibraryPage: React.FC = () => {
@@ -64,9 +80,15 @@ export const LibraryPage: React.FC = () => {
     (s) => s.categoriesByRoot[activeRootId] ?? EMPTY_CATEGORIES,
   );
 
-  const [selectedId, setSelectedId] = useState<string>(ALL_CATEGORY_ID);
-  const [rootFolders, setRootFolders] = useState<LibraryRootFolder[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [selectedId, setSelectedId] = useState(() => libraryBrowseCache.get(activeRootId)?.category ?? ALL_CATEGORY_ID);
+  const [folderRows, setRootFolders] = useState<LibraryRootFolder[]>(() =>
+    (rootPath && readRootSummaryCache(rootPath)) || NO_ROOT_FOLDERS,
+  );
+  const [folderRoot, setFolderRoot] = useState(rootPath);
+  const [mediaRevision, setMediaRevision] = useState(0);
+  const [scanningRows, setLoading] = useState(() => !!rootPath && !folderRows.length);
+  const rootFolders = folderRoot === rootPath ? folderRows : NO_ROOT_FOLDERS;
+  const loading = scanningRows || folderRoot !== rootPath;
   const [scanProgress, setScanProgress] = useState<RootSummaryProgress | null>(
     null,
   );
@@ -83,7 +105,10 @@ export const LibraryPage: React.FC = () => {
     const timer = window.setTimeout(() => setProgressDelayed(true), 350);
     return () => window.clearTimeout(timer);
   }, [scanning]);
-  const [keyword, setKeyword] = useState('');
+  const [keyword, setKeyword] = useState(() => libraryBrowseCache.get(activeRootId)?.keyword ?? '');
+  const [contentVersion, setContentVersion] = useState(0);
+  const currentDirectoryRef = useRef('');
+  const lastSummary = useRef(rootFolders.length ? { rootPath, folders: rootFolders } : undefined);
   const [opened, setOpened] = useState<LibraryRootFolder | null>(null);
   // 空库 / 本地库引导时展示示例文件夹，不读写磁盘
   const libraryGuideActive = useRealGuideStore((s) => s.tour?.id === 'library');
@@ -111,7 +136,6 @@ export const LibraryPage: React.FC = () => {
 
   const switchRoot = (id: string) => {
     setActiveRoot(id);
-    setSelectedId(ALL_CATEGORY_ID);
     setOpened(null);
     setNavFolders([]);
     setSubStack([]);
@@ -144,23 +168,28 @@ export const LibraryPage: React.FC = () => {
     switchRoot(id);
   };
 
-  // 切换库根时回到「全部」并关闭已打开的文件夹
-  useEffect(() => {
-    setSelectedId(ALL_CATEGORY_ID);
+  // 按库根恢复筛选，关闭上一个根的详情。
+  useLayoutEffect(() => {
+    const saved = libraryBrowseCache.get(activeRootId);
+    setSelectedId(saved?.category ?? ALL_CATEGORY_ID);
+    setKeyword(saved?.keyword ?? '');
     setOpened(null);
     setNavFolders([]);
     setSubStack([]);
   }, [activeRootId]);
 
   const loadFolders = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, dirtyFolders?: ReadonlySet<string>) => {
+      setFolderRoot(rootPath);
       if (!rootPath) {
         scanAbortRef.current?.abort();
+        scanSeqRef.current++;
         setRootFolders([]);
         setScanProgress(null);
         setLoading(false);
         return;
       }
+      void verifyLibraryVisualIndex();
       // 使上一次未完成的扫描作废
       scanAbortRef.current?.abort();
       const controller = new AbortController();
@@ -168,12 +197,14 @@ export const LibraryPage: React.FC = () => {
       const seq = ++scanSeqRef.current;
 
       // 先用上次会话持久化的摘要立即显示（不再每次启动都干等全量扫描）
-      const cached = refresh ? null : readRootSummaryCache(rootPath);
+      const cached = refresh ? null : lastSummary.current?.rootPath === rootPath
+        ? lastSummary.current.folders : readRootSummaryCache(rootPath);
       const hasCached = !!cached && cached.length > 0;
       if (hasCached) {
         setRootFolders(cached);
         setLoading(false);
       } else {
+        setRootFolders((current) => refresh && lastSummary.current?.rootPath === rootPath ? current : []);
         setLoading(true);
       }
       setScanProgress({ done: 0, total: 0 });
@@ -196,16 +227,12 @@ export const LibraryPage: React.FC = () => {
                 setLoading(false);
               }
             },
-            onFolder: (folder) => {
-              if (seq !== scanSeqRef.current) return;
-              setRootFolders((prev) => {
-                const idx = prev.findIndex((f) => f.path === folder.path);
-                if (idx >= 0) {
-                  const next = prev.slice();
-                  next[idx] = folder;
-                  return next;
-                }
-                return [...prev, folder];
+            onFolders: (batch) => {
+              if (controller.signal.aborted || seq !== scanSeqRef.current) return;
+              setRootFolders((previous) => {
+                const next = new Map(previous.map((folder) => [folder.path, folder]));
+                for (const folder of batch) next.set(folder.path, folder);
+                return [...next.values()];
               });
             },
             onProgress: (p) => {
@@ -213,20 +240,28 @@ export const LibraryPage: React.FC = () => {
             },
           },
           controller.signal,
-          { cached, forceFull: refresh },
+          { cached, forceFull: refresh, dirtyFolders },
         );
-        if (seq !== scanSeqRef.current) return;
-        setRootFolders(final);
-        writeRootSummaryCache(rootPath, final);
+        if (controller.signal.aborted || seq !== scanSeqRef.current) return;
+        const unchanged = cached?.length === final.length && cached.every((folder, index) => folder === final[index]);
+        const settled = unchanged && cached ? cached : final;
+        lastSummary.current = { rootPath, folders: settled };
+        setRootFolders(settled);
+        if (!unchanged) {
+          writeRootSummaryCache(rootPath, settled);
+          // One revision per completed scan, even if only files inside a folder changed.
+          setMediaRevision((v) => v + 1);
+        }
       } catch (err: unknown) {
-        if (seq !== scanSeqRef.current) return;
+        if (controller.signal.aborted || seq !== scanSeqRef.current) return;
         log.error(err);
         message.error(
           getErrorMessage(err) || '读取保存目录失败，请检查设置中的保存路径',
         );
         if (!hasCached) setRootFolders([]);
       } finally {
-        if (seq === scanSeqRef.current) {
+        if (scanAbortRef.current === controller) scanAbortRef.current = null;
+        if (!controller.signal.aborted && seq === scanSeqRef.current) {
           setLoading(false);
           setScanProgress(null);
         }
@@ -248,6 +283,7 @@ export const LibraryPage: React.FC = () => {
       setOpened(null);
       setSubStack([]);
     }
+    setContentVersion((value) => value + 1);
     void loadFolders(false);
   }), [activeRootId, loadFolders, opened?.name]);
 
@@ -299,6 +335,7 @@ export const LibraryPage: React.FC = () => {
   }, [allRootFolders, displayCategories, selectedId, keyword]);
 
   const handleSelectCategory = (id: string) => {
+    rememberLibraryBrowse(activeRootId, { category: id });
     setSelectedId(id);
     setOpened(null);
     setNavFolders([]);
@@ -315,6 +352,44 @@ export const LibraryPage: React.FC = () => {
   const currentDir = subStack.length
     ? subStack[subStack.length - 1].path
     : opened?.path || '';
+
+  useLayoutEffect(() => {
+    currentDirectoryRef.current = currentDir ? normalizePath(currentDir).replace(/\\+$/, '') : '';
+  }, [currentDir]);
+
+  useEffect(() => {
+    if (!rootPath) return;
+    const prefix = normalizePath(rootPath).replace(/\\+$/, '') + '\\';
+    const dirty = new Set<string>();
+    let refreshDetails = false;
+    let timer: number | undefined;
+    const flush = () => {
+      timer = undefined;
+      if (scanAbortRef.current) {
+        timer = window.setTimeout(flush, 300);
+        return;
+      }
+      const pending = new Set(dirty);
+      dirty.clear();
+      if (refreshDetails) {
+        refreshDetails = false;
+        setContentVersion((value) => value + 1);
+      }
+      void loadFolders(false, pending);
+    };
+    const unlisten = onTaskCompleted.listen((task) => {
+      const target = normalizePath(task.dir).replace(/\\+$/, '');
+      if (!target.startsWith(prefix)) return;
+      dirty.add(target.slice(prefix.length).split('\\')[0]);
+      const current = currentDirectoryRef.current;
+      if (current && (target === current || target.startsWith(current + '\\'))) refreshDetails = true;
+      timer ??= window.setTimeout(flush, 300);
+    });
+    return () => {
+      unlisten();
+      window.clearTimeout(timer);
+    };
+  }, [rootPath, loadFolders]);
 
   const backToLibrary = () => {
     setOpened(null);
@@ -465,6 +540,7 @@ export const LibraryPage: React.FC = () => {
               ) : (
                 <FolderDetail
                   dir={currentDir}
+                  contentVersion={contentVersion}
                   rootId={activeRootId}
                   rootPath={rootPath}
                   isExternal={isExternal}
@@ -494,14 +570,20 @@ export const LibraryPage: React.FC = () => {
                 )}
                 <div className="flex-1 min-h-0">
                   <FolderGrid
+                    key={rootPath}
                     rootId={activeRootId}
                     rootPath={rootPath}
                     isExternal={isExternal}
                     folders={filteredFolders}
+                    mediaRevision={mediaRevision}
                     loading={loading}
                     scanProgress={progressDelayed ? scanProgress : null}
                     keyword={keyword}
-                    onKeywordChange={setKeyword}
+                    categoryId={selectedId}
+                    onKeywordChange={(value) => {
+                      rememberLibraryBrowse(activeRootId, { keyword: value });
+                      setKeyword(value);
+                    }}
                     onOpen={openFolder}
                     onRefresh={() => loadFolders(true)}
                   />

@@ -1,4 +1,4 @@
-import { fs, path } from '@tauri-apps/api';
+import { fs, invoke, path } from '@tauri-apps/api';
 import dayjs from 'dayjs';
 import { nanoid } from 'nanoid';
 import MediaType from '../enums/MediaType';
@@ -18,9 +18,6 @@ import { createSiteJsonGetter } from './site-json-fetch';
 // 只在使用 figmemo 数据时才 import，避免启动即加载。
 /** 内置文章元数据种子：postId → { imageCount }（离线补的图片数；不含用户手标标签） */
 let FIGMEMO_META_SEED: Record<string, { imageCount?: number }> = {};
-
-/** 内置站点缓存种子（文章清单/分类/封面），首启本地无缓存时用它初始化 */
-let FIGMEMO_SITE_SEED: any = null;
 
 /** 内置 hpoi 绑定种子（离线批量匹配结果），postId → 紧凑快照 */
 let HPOI_SEED: Record<
@@ -48,8 +45,6 @@ async function loadSeeds(): Promise<void> {
       .default as unknown as typeof HPOI_SEED;
     FIGMEMO_META_SEED = (await import('../data/figmemo-meta-seed.json'))
       .default as unknown as typeof FIGMEMO_META_SEED;
-    FIGMEMO_SITE_SEED = (await import('../data/figmemo-site-seed.json'))
-      .default;
   } catch (err) {
     log().warn('加载 figmemo 种子失败', err);
   }
@@ -1297,7 +1292,6 @@ async function siteCachePath(): Promise<string> {
 }
 
 async function readSiteCache(): Promise<FigmemoSiteCache | null> {
-  await ensureSeeds();
   try {
     const file = await siteCachePath();
     if (await fs.exists(file)) {
@@ -1305,8 +1299,9 @@ async function readSiteCache(): Promise<FigmemoSiteCache | null> {
       if (obj?.posts) return obj as FigmemoSiteCache;
     }
     // 本地无缓存 → 用内置站点种子初始化（新用户首启秒开、离线可用；随后照常增量刷新）
-    if (FIGMEMO_SITE_SEED?.posts?.length) {
-      const seed = FIGMEMO_SITE_SEED as unknown as FigmemoSiteCache;
+    const seed = (await import('../data/figmemo-site-seed.json'))
+      .default as unknown as FigmemoSiteCache;
+    if (seed?.posts?.length) {
       await writeSiteCache(seed);
       return seed;
     }
@@ -1319,7 +1314,7 @@ async function readSiteCache(): Promise<FigmemoSiteCache | null> {
 
 async function writeSiteCache(cache: FigmemoSiteCache): Promise<void> {
   try {
-    await fs.writeTextFile(await siteCachePath(), JSON.stringify(cache));
+    await invoke('write_site_json', { name: 'figmemo-site', json: JSON.stringify(cache) });
   } catch (err) {
     log().warn('写入站点缓存失败', err);
   }

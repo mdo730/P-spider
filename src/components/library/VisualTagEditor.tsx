@@ -1,4 +1,4 @@
-import { Button, Input, Modal } from 'antd';
+import { App, Button, Input, Modal } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { setLibraryVisualOverride } from '../../services/library-visual';
 import {
@@ -50,6 +50,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
   compact,
   onFilterTag,
 }) => {
+  const { message } = App.useApp();
   const [addCat, setAddCat] = useState('服装');
   const [addText, setAddText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,7 +65,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
     add?: { cat: string; zh: string },
     removeKey?: string,
   ) => {
-    if (!filePath) return;
+    if (!filePath || busy) return;
     const added = [...(record?.added || [])];
     let removed = [...(record?.removed || [])];
     if (removeKey) {
@@ -82,6 +83,9 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
     try {
       const rec = await setLibraryVisualOverride(filePath, added, removed);
       onSaved(rec);
+      if (add) setAddText((current) => current.trim() === add.zh ? '' : current);
+    } catch {
+      message.error('视觉标签保存失败，请检查磁盘或刷新后重试');
     } finally {
       setBusy(false);
     }
@@ -90,8 +94,7 @@ export const VisualTagPanel: React.FC<PanelProps> = ({
   const add = () => {
     const v = addText.trim();
     if (!v) return;
-    apply({ cat: addCat, zh: v });
-    setAddText('');
+    void apply({ cat: addCat, zh: v });
   };
 
   const muted = 'text-app-text-5';

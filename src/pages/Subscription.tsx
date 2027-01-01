@@ -6,6 +6,7 @@ import {
   Checkbox,
   Dropdown,
   Form,
+  Input,
   Modal,
   Popconfirm,
   Segmented,
@@ -15,9 +16,8 @@ import {
   Tooltip,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  CheckCircleFilled,
   EditOutlined,
   FolderOpenOutlined,
   LinkOutlined,
@@ -45,6 +45,11 @@ import { buildUserUrl } from '../twitter/url';
 import { resolveVariables } from '../utils/file-name-template';
 import { showInFolder } from '../utils/shell';
 import { useRemoteImageSrc } from '../hooks/useRemoteImage';
+import {
+  effectiveSubscriptionStatus,
+  filterSubscriptions,
+  type SubscriptionFilter,
+} from '../utils/filter-subscriptions';
 
 /** pixiv 头像在 i.pximg.net，需带 Referer 经后端拉取；其它平台直连 */
 function useSubAvatar(sub: Subscription): string | undefined {
@@ -69,7 +74,7 @@ const STATUS_MAP: Record<
   Subscription['status'],
   { color: string; text: string }
 > = {
-  idle: { color: 'success', text: '正常' },
+  idle: { color: 'default', text: '空闲' },
   running: { color: 'processing', text: '检查中' },
   paused: { color: 'warning', text: '已暂停' },
   error: { color: 'error', text: '出错' },
@@ -80,6 +85,19 @@ const PLATFORM_LABEL: Record<string, string> = {
   pawchive: 'Pawchive',
   pixiv: 'pixiv',
 };
+
+const PLATFORM_FILTERS = Object.entries(PLATFORM_LABEL).map(([value, label]) => ({
+  value,
+  label,
+}));
+const MODE_FILTERS = [
+  { value: 'updates-only', label: '只看更新' },
+  { value: 'auto-download', label: '自动下载规则' },
+];
+const STATUS_FILTERS = Object.entries(STATUS_MAP).map(([value, { text }]) => ({
+  value,
+  label: text,
+}));
 
 const PLATFORM_ICON: Record<string, string> = {
   twitter: xIcon,
@@ -150,9 +168,35 @@ function formatRelativeTime(ts: number): string {
   return dayjs(ts).format('MM-DD HH:mm');
 }
 
+function subscriptionCheckTimes(sub: Subscription) {
+  return [
+    ['上次成功检查', sub.lastCheckSucceededAt],
+    ['上次失败尝试', sub.lastCheckFailedAt],
+    ['最近发现新作', sub.lastNewWorkAt],
+  ] as const;
+}
+
+function SubscriptionCheckTimes({ sub }: { sub: Subscription }) {
+  return (
+    <dl className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-app-text-4">
+      {subscriptionCheckTimes(sub).map(([label, at]) => (
+        <div key={label} className="flex gap-1">
+          <dt>{label}</dt>
+          <dd title={at ? dayjs(at).format('YYYY-MM-DD HH:mm:ss') : undefined}>
+            {at ? formatRelativeTime(at) : '暂无记录'}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export const SubscriptionPage: React.FC = () => {
   const { message } = App.useApp();
   const [checkingAll, setCheckingAll] = useState(false);
+  const filter = useRouteStore((state) => state.subscriptionFilter);
+  const setFilter = useRouteStore((state) => state.setSubscriptionFilter);
+  const pinned = useSettingsStore((state) => state.sidebar?.subscriptionPinned === true);
   const {
     subscriptions,
     removeSubscription,
@@ -163,6 +207,14 @@ export const SubscriptionPage: React.FC = () => {
   } = useSubscriptionStore();
   const viewMode =
     useSettingsStore((s) => s.subscription?.viewMode) || 'detail';
+
+  const visibleSubscriptions = useMemo(
+    () => filterSubscriptions(subscriptions, filter),
+    [subscriptions, filter],
+  );
+  const hasFilters = Boolean(
+    filter.keyword || filter.source || filter.receiveMode || filter.status,
+  );
 
   const onCheckAll = async () => {
     if (subscriptions.length === 0) {
@@ -182,17 +234,25 @@ export const SubscriptionPage: React.FC = () => {
 
   return (
     <>
-      <PageHeader />
+      <PageHeader title="订阅管理" />
 
       <p className="mb-4 text-sm text-app-text-5">
-        本页只管理已有订阅（开关 / 编辑 /
-        删除）。添加订阅请到「X主页」或「Pawchive」里搜索用户后点「订阅」。
+        在 X、Pawchive 或 pixiv 的作者页订阅后，可在这里查看状态和调整规则。
       </p>
 
       <section className="bg-app-surface rounded-md p-4 border-[1px]">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="font-bold">订阅列表（{subscriptions.length}）</h2>
-          <div className="flex items-center gap-2">
+        <div data-guide="subscriptions-toolbar" className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-bold">订阅列表（{subscriptions.length}）</h2>
+            <Button
+              size="small"
+              aria-pressed={pinned}
+              onClick={() => void useSettingsStore.getState().updateOne('sidebar', 'subscriptionPinned', !pinned)}
+            >
+              {pinned ? '取消固定' : '固定到侧栏'}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Segmented
               value={viewMode}
               onChange={(v) =>
@@ -211,17 +271,77 @@ export const SubscriptionPage: React.FC = () => {
               onClick={onCheckAll}
               disabled={subscriptions.length === 0}
             >
-              一键刷新
+              刷新全部订阅
             </Button>
           </div>
         </div>
+        {subscriptions.length > 0 && (
+          <div data-guide="subscriptions-filters" className="mb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                allowClear
+                aria-label="搜索作者"
+                placeholder="昵称、用户名或 ID"
+                className="min-w-40 max-w-72 flex-1"
+                value={filter.keyword ?? ''}
+                onChange={(event) => {
+                  const keyword = event.target.value;
+                  setFilter((previous) => ({ ...previous, keyword }));
+                }}
+              />
+              <Select
+                allowClear
+                aria-label="筛选平台"
+                placeholder="全部平台"
+                className="w-32"
+                options={PLATFORM_FILTERS}
+                value={filter.source}
+                onChange={(source: SubscriptionFilter['source']) =>
+                  setFilter((previous) => ({ ...previous, source }))
+                }
+              />
+              <Select
+                allowClear
+                aria-label="筛选接收方式"
+                placeholder="全部接收方式"
+                className="w-36"
+                options={MODE_FILTERS}
+                value={filter.receiveMode}
+                onChange={(receiveMode: SubscriptionFilter['receiveMode']) =>
+                  setFilter((previous) => ({ ...previous, receiveMode }))
+                }
+              />
+              <Select
+                allowClear
+                aria-label="筛选检查状态"
+                placeholder="全部状态"
+                className="w-32"
+                options={STATUS_FILTERS}
+                value={filter.status}
+                onChange={(status: SubscriptionFilter['status']) =>
+                  setFilter((previous) => ({ ...previous, status }))
+                }
+              />
+              {hasFilters && (
+                <Button onClick={() => setFilter({})}>清除筛选</Button>
+              )}
+            </div>
+            <p role="status" className="mt-2 text-sm text-app-text-4">
+              显示 {visibleSubscriptions.length} / {subscriptions.length} 位作者
+            </p>
+          </div>
+        )}
         {subscriptions.length === 0 ? (
-          <p className="text-app-text-5 text-center py-8">
-            还没有订阅，添加一个用户开始自动追更吧
+          <p data-guide="subscriptions-filters" className="text-app-text-5 text-center py-8">
+            暂无订阅。可在作者页选择订阅。
+          </p>
+        ) : visibleSubscriptions.length === 0 ? (
+          <p className="py-8 text-center text-app-text-4">
+            没有符合当前筛选条件的作者
           </p>
         ) : viewMode === 'compact' ? (
           <div className="flex flex-wrap gap-1.5">
-            {subscriptions.map((sub) => (
+            {visibleSubscriptions.map((sub) => (
               <SubscriptionCompact
                 key={sub.id}
                 sub={sub}
@@ -233,7 +353,7 @@ export const SubscriptionPage: React.FC = () => {
           </div>
         ) : (
           <ul className="space-y-3">
-            {subscriptions.map((sub) => (
+            {visibleSubscriptions.map((sub) => (
               <SubscriptionItem
                 key={sub.id}
                 sub={sub}
@@ -275,7 +395,8 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
     observe?: boolean;
   }>();
   const avatarSrc = useSubAvatar(sub);
-  const status = STATUS_MAP[sub.status];
+  const displayStatus = effectiveSubscriptionStatus(sub);
+  const status = STATUS_MAP[displayStatus];
   const intervalLabel =
     INTERVAL_OPTIONS.find((o) => o.value === sub.intervalMin)?.label ||
     `${sub.intervalMin} 分钟`;
@@ -410,14 +531,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
                 <LinkOutlined />
               </a>
             </Tooltip>
-            <Tag
-              color={status.color}
-              icon={sub.status === 'idle' ? <CheckCircleFilled /> : undefined}
-            >
-              {sub.status === 'idle' && sub.lastCheckedAt
-                ? `上次 ${formatRelativeTime(sub.lastCheckedAt)}`
-                : status.text}
-            </Tag>
+            <Tag color={status.color}>{status.text}</Tag>
             {sub.errorMessage && (
               <Tooltip title={sub.errorMessage}>
                 <Tag color="error">错误详情</Tag>
@@ -433,6 +547,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
             {sub.source === 'twitter' ? `@${sub.username}` : sub.username} ·
             间隔 {intervalLabel} · 已下载 {sub.downloadedCount}
           </p>
+          <SubscriptionCheckTimes sub={sub} />
         </div>
       </div>
       <div className="flex items-center space-x-2 shrink-0">
@@ -549,7 +664,7 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
 };
 
 /**
- * 精简视图卡片（迷你）：头像 50×50，**顶部显示最近更新（检查）时间**，
+ * 精简视图卡片（迷你）：头像 50×50，**顶部显示上次成功检查时间**，
  * ID 前带**平台图标**；有转贴（含/仅）时**右下角挂紫色转发小标志**。
  * 开关 / 立即检查 / 删除 移到**右键菜单**（暂停时卡片半透明）。
  */
@@ -563,9 +678,16 @@ const SubscriptionCompact: React.FC<{
   const [menuOpen, setMenuOpen] = useState(false);
   const avatarSrc = useSubAvatar(sub);
   const mode = retweetModeOf(sub);
-  const updated = sub.lastCheckedAt
-    ? dayjs(sub.lastCheckedAt).format('MM-DD HH:mm')
-    : '未检查';
+  const displayStatus = effectiveSubscriptionStatus(sub);
+  const updated = sub.lastCheckSucceededAt
+    ? dayjs(sub.lastCheckSucceededAt).format('MM-DD HH:mm')
+    : '暂无记录';
+  const checkTimes = subscriptionCheckTimes(sub)
+    .map(
+      ([label, at]) =>
+        `${label} ${at ? dayjs(at).format('YYYY-MM-DD HH:mm:ss') : '暂无记录'}`,
+    )
+    .join('\n');
 
   return (
     <Dropdown
@@ -617,10 +739,14 @@ const SubscriptionCompact: React.FC<{
               👀
             </span>
           )}
-          {/* 顶部：最近更新（检查）时间 */}
-          <span className="absolute top-0 left-0 right-0 rounded-t-sm bg-black/55 text-center text-[9px] leading-[13px] text-white">
-            {updated}
-          </span>
+          <Tooltip title={<span className="whitespace-pre-line">{checkTimes}</span>}>
+            <span
+              aria-label={checkTimes}
+              className="absolute top-0 left-0 right-0 rounded-t-sm bg-black/55 text-center text-[9px] leading-[13px] text-white"
+            >
+              {updated}
+            </span>
+          </Tooltip>
           {/* 右下角：有转贴（含/仅）时的紫色转发标志 */}
           {mode !== 'off' && (
             <span
@@ -630,12 +756,12 @@ const SubscriptionCompact: React.FC<{
               <RetweetOutlined className="text-[9px]" />
             </span>
           )}
-          {sub.status === 'running' && (
+          {displayStatus === 'running' && (
             <span className="absolute -left-1 -bottom-1 flex h-4 w-4 items-center justify-center rounded-full bg-ant-color-primary text-white shadow">
               <LoadingOutlined className="text-[9px]" />
             </span>
           )}
-          {sub.status === 'error' && (
+          {displayStatus === 'error' && (
             <Tooltip title={sub.errorMessage}>
               <span className="absolute -left-1 -bottom-1 flex h-4 w-4 items-center justify-center rounded-full bg-ant-color-error text-white shadow">
                 !
@@ -646,7 +772,7 @@ const SubscriptionCompact: React.FC<{
         <button
           type="button"
           className="mt-1 flex w-full items-center gap-0.5"
-          title={`${sub.username}（站内打开）`}
+          title={`${sub.username}（站内打开）\n${checkTimes}`}
           onClick={(e) => {
             e.stopPropagation();
             openSubInApp(sub).catch((err: any) =>

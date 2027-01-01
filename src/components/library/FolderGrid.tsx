@@ -25,14 +25,17 @@ import {
   Progress,
   Spin,
 } from 'antd';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deleteLibraryFiles } from '../../services/library-actions';
 import {
   clearLibraryVisualTags,
   collectImagesUnderFolders,
-  readLibraryVisualTags,
+  getLibraryVisualRevision,
+  readLibraryRootVisualSummary,
+  readLibraryVisualPage,
+  subscribeLibraryVisualChanges,
 } from '../../services/library-visual';
-import { effectiveItems, VisualRecord } from '../../services/vision-core';
+import { VisualRecord } from '../../services/vision-core';
 import { useLibraryVisionStore } from '../../stores/library-vision';
 import {
   EMPTY_CATEGORIES,
@@ -55,6 +58,7 @@ import {
   readTraceMap,
   sortFolders,
 } from '../../utils/library';
+import { recordPerformance, sampleListPaint } from '../../utils/performance-samples';
 import { showInFolder } from '../../utils/shell';
 import { prefetchCachedThumbs } from '../../utils/thumbnail';
 import { useSelection } from '../../hooks/useSelection';
@@ -64,6 +68,7 @@ import { FolderCover } from './FolderCover';
 import { FolderProperties } from './FolderProperties';
 import { PlatformBadge } from './PlatformBadge';
 import { SortSelect } from './SortSelect';
+import { clearGridAnchor, WindowedGrid } from '../WindowedGrid';
 import { VisualTagEditor } from './VisualTagEditor';
 
 interface Props {
@@ -74,10 +79,12 @@ interface Props {
   /** 外部根：不参与联网溯源 / 平台标记 */
   isExternal: boolean;
   folders: LibraryRootFolder[];
+  mediaRevision: number;
   loading: boolean;
   /** 后台逐文件夹扫描进度（有值时展示进度条） */
   scanProgress?: RootSummaryProgress | null;
   keyword: string;
+  categoryId: string;
   onKeywordChange: (value: string) => void;
   onOpen: (folder: LibraryRootFolder) => void;
   onRefresh: () => void;
@@ -123,6 +130,15 @@ function buildCategoryItems(
 const FOLDER_PAGE_SIZE = 60;
 /** 根目录视觉筛选结果的媒体网格每页数量 */
 const MEDIA_PAGE_SIZE = 120;
+const folderItemKey = (folder: LibraryRootFolder) => folder.path;
+
+const folderViewCache = new Map<string, {
+  sort: FolderSortKey;
+  page: number;
+  mediaPage: number;
+  tags: string[];
+  rule: 'or' | 'and';
+}>();
 
 /** 本地库一级文件夹网格：封面 + 名称 + 标签（多标签）+ 属性 + 多选批量 */
 import { useAgentSnapshotContext } from '../../hooks/useAgentSnapshotContext';
@@ -132,9 +148,11 @@ export const FolderGrid: React.FC<Props> = ({
   rootPath,
   isExternal,
   folders,
+  mediaRevision,
   loading,
   scanProgress,
   keyword,
+  categoryId,
   onKeywordChange,
   onOpen,
   onRefresh,
@@ -150,7 +168,9 @@ export const FolderGrid: React.FC<Props> = ({
   );
   const clearFolderCategories = useLibraryStore((s) => s.clearFolderCategories);
 
-  const [sort, setSort] = useState<FolderSortKey>('mtime-desc');
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const savedView = folderViewCache.get(rootPath);
+  const [sort, setSort] = useState<FolderSortKey>(savedView?.sort ?? 'mtime-desc');
   const [selectMode, setSelectMode] = useState(false);
   const [createNames, setCreateNames] = useState<string[]>([]);
   const [newName, setNewName] = useState('');
@@ -234,22 +254,88 @@ export const FolderGrid: React.FC<Props> = ({
 
   // ---- 表层视觉筛选：按文件夹聚合图片的视觉标签 ----
   const visionVersion = useLibraryVisionStore((s) => s.version);
-  const [visualMap, setVisualMap] = useState<Map<string, VisualRecord>>(
-    new Map(),
-  );
-  const [visualSelected, setVisualSelected] = useState<string[]>([]);
-  const [visualRule, setVisualRule] = useState<'or' | 'and'>('or');
+  const visualRevision = useSyncExternalStore(subscribeLibraryVisualChanges, getLibraryVisualRevision);
+  const [rootVisual, setRootVisual] = useState<{
+    rootPath: string;
+    summary: Awaited<ReturnType<typeof readLibraryRootVisualSummary>>;
+  }>();
+  const folderTagSets = rootVisual?.rootPath === rootPath ? rootVisual.summary.folderTagSets : undefined;
+  const visualMeta = rootVisual?.rootPath === rootPath ? rootVisual.summary.visualMeta : undefined;
+  const [visualSelected, setVisualSelected] = useState<string[]>(savedView?.tags ?? []);
+  const [visualRule, setVisualRule] = useState<'or' | 'and'>(savedView?.rule ?? 'or');
   const [visionPanelOpen, setVisionPanelOpen] = useState(false);
   const [visualRev, setVisualRev] = useState(0);
-  const [page, setPage] = useState(1);
-  const [mediaPage, setMediaPage] = useState(1);
+  const [page, setPage] = useState(savedView?.page ?? 1);
+  const [mediaPage, setMediaPage] = useState(savedView?.mediaPage ?? 1);
   const [visualEditPath, setVisualEditPath] = useState<string | null>(null);
+  const viewKey = JSON.stringify([rootPath, categoryId, keyword, sort]);
+  const mediaKey = JSON.stringify([viewKey, visualSelected, visualRule]);
+  const previousView = useRef(viewKey);
+  const previousMedia = useRef(mediaKey);
+  const folderScrollKey = (targetPage: number) => `library:${viewKey}:${targetPage}`;
 
   useEffect(() => {
-    readLibraryVisualTags()
-      .then(setVisualMap)
-      .catch(() => undefined);
-  }, [visionVersion, visualRev]);
+    folderViewCache.delete(rootPath);
+    folderViewCache.set(rootPath, { sort, page, mediaPage, tags: visualSelected, rule: visualRule });
+    if (folderViewCache.size > 16) folderViewCache.delete(folderViewCache.keys().next().value!);
+  }, [rootPath, sort, page, mediaPage, visualSelected, visualRule]);
+
+  useEffect(() => {
+    let active = true;
+    if (rootPath) {
+      void readLibraryRootVisualSummary(rootPath).then((summary) => {
+        if (active) setRootVisual({ rootPath, summary });
+      }).catch(() => undefined);
+    }
+    return () => { active = false; };
+  }, [rootPath, visionVersion, visualRevision]);
+
+  const mediaFolderKey = useMemo(() =>
+    folders.map((folder) => folder.name.toLowerCase()).sort().join('\0'),
+  [folders]);
+  const mediaQuery = useMemo(() => ({
+    rootPath,
+    folders: new Set(mediaFolderKey ? mediaFolderKey.split('\0') : []),
+    tags: visualSelected,
+    rule: visualRule,
+    page: mediaPage,
+  }), [mediaFolderKey, rootPath, visualSelected, visualRule, mediaPage]);
+  const [mediaResult, setMediaResult] = useState<{
+    query: typeof mediaQuery;
+    total: number;
+    records: Map<string, VisualRecord>;
+  }>();
+  useEffect(() => {
+    if (!visualSelected.length) return;
+    const recheck = () => setVisualRev((v) => v + 1);
+    window.addEventListener('focus', recheck);
+    return () => window.removeEventListener('focus', recheck);
+  }, [visualSelected.length]);
+
+  const mediaTotal = mediaResult?.query === mediaQuery ? mediaResult.total : 0;
+  const visualMap = mediaResult?.query === mediaQuery ? mediaResult.records : undefined;
+
+  useEffect(() => {
+    let active = true;
+    if (mediaQuery.tags.length === 0) {
+      setMediaResult(undefined);
+    } else {
+      const { rootPath, folders, tags, rule } = mediaQuery;
+      void readLibraryVisualPage(rootPath, folders, tags, rule, mediaQuery.page, MEDIA_PAGE_SIZE)
+        .then(({ records, total }) => {
+          if (!active) return;
+          const last = Math.max(1, Math.ceil(total / MEDIA_PAGE_SIZE));
+          if (mediaQuery.page > last) {
+            setMediaPage(last);
+            return;
+          }
+          setMediaResult({ query: mediaQuery, records, total });
+        }).catch(() => {
+          if (active) setMediaResult({ query: mediaQuery, records: new Map(), total: 0 });
+        });
+    }
+    return () => { active = false; };
+  }, [mediaQuery, visionVersion, visualRevision, visualRev, mediaRevision]);
 
   const clearFoldersVisual = (folderPaths: string[]) => {
     if (folderPaths.length === 0) return;
@@ -261,7 +347,6 @@ export const FolderGrid: React.FC<Props> = ({
       cancelText: '取消',
       onOk: async () => {
         const n = await clearLibraryVisualTags(folderPaths);
-        setVisualRev((v) => v + 1);
         message.success(
           n > 0 ? `已清除 ${n} 条视觉标签` : '没有可清除的视觉标签',
         );
@@ -269,58 +354,10 @@ export const FolderGrid: React.FC<Props> = ({
     });
   };
 
-  const basePrefix = useMemo(
-    () => normalizePath(rootPath || '').replace(/\\+$/, '') + '\\',
-    [rootPath],
-  );
-
-  /** 文件夹名（小写）→ 该文件夹下所有图片命中的标签集合 */
-  const folderTagSets = useMemo(() => {
-    const m = new Map<string, Set<string>>();
-    if (!rootPath) return m;
-    const known = new Set(sortedFolders.map((f) => f.name.toLowerCase()));
-    for (const [p, rec] of visualMap) {
-      const np = normalizePath(p);
-      if (!np.startsWith(basePrefix)) continue;
-      const seg = np.slice(basePrefix.length).split('\\')[0].toLowerCase();
-      if (!known.has(seg)) continue;
-      let set = m.get(seg);
-      if (!set) {
-        set = new Set();
-        m.set(seg, set);
-      }
-      for (const it of effectiveItems(rec)) set.add(`${it.cat}|${it.zh}`);
-    }
-    return m;
-  }, [visualMap, rootPath, basePrefix, sortedFolders]);
-
-  const recognizedFolders = useMemo(() => {
-    const s = new Set<string>();
-    if (!rootPath) return s;
-    for (const p of visualMap.keys()) {
-      const np = normalizePath(p);
-      if (np.startsWith(basePrefix)) {
-        s.add(np.slice(basePrefix.length).split('\\')[0].toLowerCase());
-      }
-    }
-    return s;
-  }, [visualMap, rootPath, basePrefix]);
-
-  const visualMeta = useMemo(() => {
-    const meta = new Map<string, { cat: string; zh: string }>();
-    for (const rec of visualMap.values()) {
-      for (const it of effectiveItems(rec)) {
-        const key = `${it.cat}|${it.zh}`;
-        if (!meta.has(key)) meta.set(key, { cat: it.cat, zh: it.zh });
-      }
-    }
-    return meta;
-  }, [visualMap]);
-
   const displayFolders = useMemo(() => {
     if (!visualSelected.length) return sortedFolders;
     return sortedFolders.filter((f) => {
-      const set = folderTagSets.get(f.name.toLowerCase());
+      const set = folderTagSets?.get(f.name.toLowerCase());
       if (!set) return false;
       return visualRule === 'and'
         ? visualSelected.every((k) => set.has(k))
@@ -364,27 +401,20 @@ export const FolderGrid: React.FC<Props> = ({
 
   // 关键字/视觉筛选/排序变化时回到第 1 页
   useEffect(() => {
+    if (previousView.current === viewKey) return;
+    previousView.current = viewKey;
     setPage(1);
-  }, [keyword, visualSelected, sort]);
+  }, [viewKey]);
+
+  useEffect(() => {
+    if (!loading && folders.length > 0)
+      setPage((current) => Math.min(current, Math.max(1, Math.ceil(displayFolders.length / FOLDER_PAGE_SIZE))));
+  }, [displayFolders.length, folders.length, loading]);
 
   // ---- 根目录媒体视图：视觉筛选激活时，直接从索引取命中图片平铺（跨文件夹聚合）----
-  const mediaFiles = useMemo(() => {
-    if (!visualSelected.length) return [] as LibraryFile[];
+  const pagedMedia = useMemo(() => {
     const out: LibraryFile[] = [];
-    const known = new Set(sortedFolders.map((f) => f.name.toLowerCase()));
-    for (const [p, rec] of visualMap) {
-      const np = normalizePath(p);
-      if (!np.startsWith(basePrefix)) continue;
-      const seg = np.slice(basePrefix.length).split('\\')[0].toLowerCase();
-      if (!known.has(seg)) continue;
-      const set = new Set(
-        effectiveItems(rec).map((it) => `${it.cat}|${it.zh}`),
-      );
-      const ok =
-        visualRule === 'and'
-          ? visualSelected.every((k) => set.has(k))
-          : visualSelected.some((k) => set.has(k));
-      if (!ok) continue;
+    for (const p of visualMap?.keys() ?? []) {
       const name = p.split(/[\\/]/).pop() || p;
       const dot = name.lastIndexOf('.');
       out.push({
@@ -394,20 +424,8 @@ export const FolderGrid: React.FC<Props> = ({
         ext: dot > 0 ? name.slice(dot + 1).toLowerCase() : '',
       });
     }
-    out.sort((a, b) =>
-      a.path.localeCompare(b.path, undefined, { numeric: true }),
-    );
     return out;
-  }, [visualSelected, visualRule, visualMap, basePrefix, sortedFolders]);
-
-  const pagedMedia = useMemo(
-    () =>
-      mediaFiles.slice(
-        (mediaPage - 1) * MEDIA_PAGE_SIZE,
-        mediaPage * MEDIA_PAGE_SIZE,
-      ),
-    [mediaFiles, mediaPage],
-  );
+  }, [visualMap]);
 
   const {
     selected: mediaSelected,
@@ -431,8 +449,10 @@ export const FolderGrid: React.FC<Props> = ({
   });
 
   useEffect(() => {
+    if (previousMedia.current === mediaKey) return;
+    previousMedia.current = mediaKey;
     setMediaPage(1);
-  }, [visualSelected, visualRule]);
+  }, [mediaKey]);
 
   // 切换视觉筛选时清空两种选择
   useEffect(() => {
@@ -441,10 +461,11 @@ export const FolderGrid: React.FC<Props> = ({
   }, [visualSelected, clearSelection, mediaClear]);
 
   const handleVisualSaved = (rec: VisualRecord) =>
-    setVisualMap((m) => {
-      const n = new Map(m);
-      n.set(rec.postId, rec);
-      return n;
+    setMediaResult((current) => {
+      if (current?.query !== mediaQuery) return current;
+      const records = new Map(current.records);
+      records.set(rec.postId, rec);
+      return { ...current, records };
     });
 
   const filterByVisualTag = (key: string) => {
@@ -470,24 +491,29 @@ export const FolderGrid: React.FC<Props> = ({
     });
   };
 
+  const mountedItems = visualSelected.length ? pagedMedia.length : 0;
+  useLayoutEffect(() => sampleListPaint('library', mountedItems), [mountedItems]);
+
   const visualTagCounts = useMemo(() => {
+    const started = performance.now();
     const counts = new Map<
       string,
       { cat: string; zh: string; count: number }
     >();
-    for (const f of sortedFolders) {
-      const set = folderTagSets.get(f.name.toLowerCase());
+    for (const f of folders) {
+      const set = folderTagSets?.get(f.name.toLowerCase());
       if (!set) continue;
       for (const key of set) {
-        const meta = visualMeta.get(key);
+        const meta = visualMeta?.get(key);
         if (!meta) continue;
         const c = counts.get(key) || { cat: meta.cat, zh: meta.zh, count: 0 };
         c.count += 1;
         counts.set(key, c);
       }
     }
+    recordPerformance('library-root-count-ms', performance.now() - started);
     return counts;
-  }, [sortedFolders, folderTagSets, visualMeta]);
+  }, [folders, folderTagSets, visualMeta]);
 
   const visualTagGroups = useMemo(() => {
     const order = [
@@ -608,7 +634,7 @@ export const FolderGrid: React.FC<Props> = ({
         />
         <span className="text-sm text-app-text-5 shrink-0 whitespace-nowrap">
           {folders.length} 个文件夹
-          {visualSelected.length > 0 ? ` · 命中 ${mediaFiles.length} 张图` : ''}
+          {visualSelected.length > 0 ? ` · 命中 ${mediaTotal} 张图` : ''}
         </span>
         <span className="ml-auto" />
         <Button
@@ -705,8 +731,8 @@ export const FolderGrid: React.FC<Props> = ({
         onClear={() => setVisualSelected([])}
         subtitle={
           visualSelected.length > 0
-            ? `命中 ${mediaFiles.length} 张图`
-            : `库根 · ${recognizedFolders.size} 个文件夹`
+            ? `命中 ${mediaTotal} 张图`
+            : `库根 · ${folderTagSets?.size ?? 0} 个文件夹`
         }
         emptyText="还没有识别结果，先点「识别」"
       />
@@ -787,13 +813,17 @@ export const FolderGrid: React.FC<Props> = ({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto pb-6">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto pb-6">
         {loading && folders.length === 0 ? (
           <div className="flex justify-center py-20">
             <Spin size="large" />
           </div>
         ) : visualSelected.length > 0 ? (
-          mediaFiles.length === 0 ? (
+          !visualMap ? (
+            <div className="flex justify-center py-20">
+              <Spin size="large" />
+            </div>
+          ) : mediaTotal === 0 ? (
             <Empty className="mt-16" description="没有命中视觉标签的图片" />
           ) : (
             <>
@@ -808,12 +838,12 @@ export const FolderGrid: React.FC<Props> = ({
                 onVisualSaved={handleVisualSaved}
                 onFilterTag={filterByVisualTag}
               />
-              {mediaFiles.length > MEDIA_PAGE_SIZE && (
+              {mediaTotal > MEDIA_PAGE_SIZE && (
                 <div className="flex justify-center pt-4">
                   <Pagination
                     current={mediaPage}
                     pageSize={MEDIA_PAGE_SIZE}
-                    total={mediaFiles.length}
+                    total={mediaTotal}
                     showSizeChanger={false}
                     showQuickJumper
                     onChange={setMediaPage}
@@ -833,11 +863,15 @@ export const FolderGrid: React.FC<Props> = ({
           />
         ) : (
           <>
-            <ul
-              className="grid grid-cols-[repeat(auto-fill,minmax(9rem,10rem))] gap-3"
+            <WindowedGrid
+              items={pagedFolders}
+              viewport={scrollRef}
+              scrollKey={folderScrollKey(page)}
+              className="grid grid-cols-[repeat(auto-fill,minmax(9rem,10rem))] gap-3 auto-rows-[12.5rem]"
+              samplePage="library"
+              itemKey={folderItemKey}
               onContextMenu={(e) => e.preventDefault()}
-            >
-              {pagedFolders.map((folder) => (
+              renderItem={(folder) => (
                 <FolderCard
                   key={folder.path}
                   folder={folder}
@@ -868,16 +902,16 @@ export const FolderGrid: React.FC<Props> = ({
                   recognized={
                     folder.sample
                       ? !!folder.sampleRecognized
-                      : recognizedFolders.has(folder.name.toLowerCase())
+                      : Boolean(folderTagSets?.has(folder.name.toLowerCase()))
                   }
                 />
-              ))}
-              {loading && (
-                <li className="h-[11rem] flex items-center justify-center bg-app-surface rounded-md border-[1px] border-app-border-1">
-                  <LoadingOutlined className="text-4xl text-ant-color-primary" />
-                </li>
               )}
-            </ul>
+            />
+            {loading && (
+              <div className="flex h-12 items-center justify-center" aria-hidden="true">
+                <LoadingOutlined className="text-2xl text-ant-color-primary" />
+              </div>
+            )}
             {!loading && displayFolders.length > FOLDER_PAGE_SIZE && (
               <div className="flex justify-center pt-4">
                 <Pagination
@@ -886,7 +920,10 @@ export const FolderGrid: React.FC<Props> = ({
                   total={displayFolders.length}
                   showSizeChanger={false}
                   showQuickJumper
-                  onChange={setPage}
+                  onChange={(next) => {
+                    clearGridAnchor(folderScrollKey(next));
+                    setPage(next);
+                  }}
                 />
               </div>
             )}
@@ -963,7 +1000,7 @@ export const FolderGrid: React.FC<Props> = ({
         fileLabel={
           visualEditPath ? visualEditPath.split(/[\\/]/).pop() : undefined
         }
-        record={visualEditPath ? visualMap.get(visualEditPath) : undefined}
+        record={visualEditPath ? visualMap?.get(visualEditPath) : undefined}
         onClose={() => setVisualEditPath(null)}
         onSaved={handleVisualSaved}
       />

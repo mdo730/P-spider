@@ -1,4 +1,5 @@
-import { ReactElement } from 'react';
+import { ComponentType, lazy, ReactElement, useState } from 'react';
+import { TimelinePage } from '../pages/Timeline';
 import { Route } from '../interfaces/Route';
 import {
   SettingFilled,
@@ -39,20 +40,82 @@ function siteIcon(src: string): ReactElement {
     />
   );
 }
-import { Homepage } from '../pages/Homepage';
-import { Archiver } from '../pages/Archiver';
-import { LibraryPage } from '../pages/Library';
-import { LauncherPage } from '../pages/Launcher';
-import { FigmemoPage } from '../pages/Figmemo';
-import { MoeyoPage } from '../pages/Moeyo';
-import { IntelPage } from '../pages/Intel';
-import { PixivPage } from '../pages/Pixiv';
-import { DownloadManagement } from '../pages/DownloadManagement';
-import { SubscriptionPage } from '../pages/Subscription';
-import { StatisticsPage } from '../pages/Statistics';
-import { TimelinePage } from '../pages/Timeline';
-import { Settings } from '../pages/Settings';
-import { About } from '../pages/About';
+
+// 只保留页面模块，离开路由时仍卸载组件。加载失败可单独重试，不重启后台任务。
+function deferredPage(load: () => Promise<ComponentType>) {
+  let loaded: ComponentType | undefined;
+  let pending: Promise<{ default: ComponentType }> | undefined;
+  function preload() {
+    pending ??= load().catch((error: unknown) => {
+      log.warn('加载页面失败', error);
+      return RetryPage;
+    }).then((component) => {
+      loaded = component;
+      return { default: component };
+    });
+    return pending;
+  }
+  let Page = lazy(preload);
+  function RetryPage(): ReactElement {
+    const [retry, setRetry] = useState(false);
+    if (retry) return <Page />;
+    return (
+      <button className="mt-8 text-ant-color-primary" onClick={() => {
+        loaded = undefined;
+        pending = undefined;
+        Page = lazy(preload);
+        setRetry(true);
+      }}>
+        页面加载失败，点击重试
+      </button>
+    );
+  }
+  function DeferredPage() {
+    const Component = loaded ?? Page;
+    return <Component />;
+  }
+  return Object.assign(DeferredPage, { preload });
+}
+
+const Homepage = deferredPage(() =>
+  import('../pages/Homepage').then((m) => m.Homepage),
+);
+const Archiver = deferredPage(() =>
+  import('../pages/Archiver').then((m) => m.Archiver),
+);
+const LibraryPage = deferredPage(() =>
+  import('../pages/Library').then((m) => m.LibraryPage),
+);
+const LauncherPage = deferredPage(() =>
+  import('../pages/Launcher').then((m) => m.LauncherPage),
+);
+const FigmemoPage = deferredPage(() =>
+  import('../pages/Figmemo').then((m) => m.FigmemoPage),
+);
+const MoeyoPage = deferredPage(() =>
+  import('../pages/Moeyo').then((m) => m.MoeyoPage),
+);
+const IntelPage = deferredPage(() =>
+  import('../pages/Intel').then((m) => m.IntelPage),
+);
+const PixivPage = deferredPage(() =>
+  import('../pages/Pixiv').then((m) => m.PixivPage),
+);
+const DownloadManagement = deferredPage(() =>
+  import('../pages/DownloadManagement').then((m) => m.DownloadManagement),
+);
+const SubscriptionPage = deferredPage(() =>
+  import('../pages/Subscription').then((m) => m.SubscriptionPage),
+);
+const StatisticsPage = deferredPage(() =>
+  import('../pages/Statistics').then((m) => m.StatisticsPage),
+);
+const Settings = deferredPage(() =>
+  import('../pages/Settings').then((m) => m.Settings),
+);
+const About = deferredPage(() =>
+  import('../pages/About').then((m) => m.About),
+);
 
 export const ROUTES: Route[] = [
   {
@@ -66,12 +129,14 @@ export const ROUTES: Route[] = [
     name: 'X主页',
     icon: siteIcon(xIcon),
     element: <Homepage />,
+    preload: Homepage.preload,
   },
   {
     id: 'archiver',
     name: 'Pawchive',
     icon: siteIcon(pawchiveIcon),
     element: <Archiver />,
+    preload: Archiver.preload,
   },
   {
     id: 'library',
@@ -90,12 +155,14 @@ export const ROUTES: Route[] = [
     name: 'fig-memo',
     icon: siteIcon(figmemoIcon),
     element: <FigmemoPage />,
+    preload: FigmemoPage.preload,
   },
   {
     id: 'moeyo',
     name: 'moeyo',
     icon: siteIcon(moeyoIcon),
     element: <MoeyoPage />,
+    preload: MoeyoPage.preload,
   },
   {
     id: 'intel',
@@ -103,12 +170,14 @@ export const ROUTES: Route[] = [
     // TODO: 换成 hpoi 单色 SVG（现暂用 antd 图标占位）
     icon: <GiftOutlined />,
     element: <IntelPage />,
+    preload: IntelPage.preload,
   },
   {
     id: 'pixiv',
     name: 'pixiv',
     icon: siteIcon(pixivIcon),
     element: <PixivPage />,
+    preload: PixivPage.preload,
   },
   {
     id: 'subscription',

@@ -34,6 +34,7 @@ export interface DownloadHistoryRecord {
   mediaUrl?: string;
   videoUrl?: string;
   filePath: string;
+  fileBytes?: number;
   existsLocal?: boolean;
   fileName: string;
   downloadedAt: number;
@@ -334,6 +335,9 @@ onTaskCompleted.listen((task) => {
             ? task.media?.downloadUrl
             : undefined,
         filePath,
+        fileBytes: task.source === 'pawchive'
+          ? await invoke<number>('file_size', { path: filePath }).catch(() => undefined)
+          : undefined,
         fileName: task.fileName,
         downloadedAt: task.updatedAt,
         source: task.subscriptionId ? 'subscription' : 'manual',

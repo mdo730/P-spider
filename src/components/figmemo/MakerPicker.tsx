@@ -2,6 +2,7 @@ import { DownOutlined, SearchOutlined } from '@ant-design/icons';
 import { Input, Popover } from 'antd';
 import React, { useMemo, useState } from 'react';
 import { MakerLogo } from './MakerLogo';
+import { useNearViewport } from '../../hooks/useNearViewport';
 import { useRemoteImageSrc } from '../../hooks/useRemoteImage';
 
 const HPOI_HEADERS = { Referer: 'https://www.hpoi.net/' };
@@ -12,23 +13,13 @@ const CoverIcon: React.FC<{
   name: string;
   size: number;
 }> = ({ cover, name, size }) => {
-  const src = useRemoteImageSrc(cover, { headers: HPOI_HEADERS });
-  if (src) {
-    return (
-      <img
-        src={src}
-        alt=""
-        style={{ width: size, height: size }}
-        className="shrink-0 rounded object-cover bg-app-surface-2"
-      />
-    );
-  }
+  const [ref, near] = useNearViewport<HTMLSpanElement>();
+  const src = useRemoteImageSrc(cover, { headers: HPOI_HEADERS, enabled: near });
   return (
-    <span
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}
-      className="shrink-0 inline-flex items-center justify-center rounded bg-app-surface-2 text-app-text-5 leading-none"
-    >
-      {name.slice(0, 1)}
+    <span ref={ref} style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}
+      className="shrink-0 inline-flex items-center justify-center rounded bg-app-surface-2 text-app-text-5 leading-none">
+      {src ? <img src={src} alt="" decoding="async" className="w-full h-full rounded object-cover" />
+        : name.slice(0, 1)}
     </span>
   );
 };

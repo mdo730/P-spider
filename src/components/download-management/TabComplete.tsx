@@ -4,7 +4,7 @@ import { DownloadList } from './DownloadList';
 export const TabComplete: React.FC = () => {
   return (
     <DownloadList
-      batchActions={['deleteAll']}
+      batchActions={['remove']}
       filter={(t) => ['complete'].includes(t.status)}
     />
   );

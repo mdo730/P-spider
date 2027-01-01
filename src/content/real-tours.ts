@@ -4,10 +4,7 @@
  */
 
 import type { GuideDemoKind } from '../components/guide/GuideDemo';
-import {
-  DEFAULT_ROOT_ID,
-  useLibraryRootsStore,
-} from '../stores/library-roots';
+import { DEFAULT_ROOT_ID, useLibraryRootsStore } from '../stores/library-roots';
 
 export type RealGuidePlacement = 'top' | 'bottom' | 'left' | 'right';
 
@@ -71,14 +68,20 @@ const goLibraryHome = () => {
   let tries = 30;
   const tick = () => {
     const toggle = findVisibleAnchor('[data-guide="library-sidebar-toggle"]');
-    const sidebar = findVisibleAnchor('[data-guide="library-category-sidebar"]');
+    const sidebar = findVisibleAnchor(
+      '[data-guide="library-category-sidebar"]',
+    );
     const toolbar = findVisibleAnchor('[data-guide="library-toolbar"]');
-    if (toggle && !sidebar && toggle.getAttribute('aria-label') === '展开标签树') {
+    if (
+      toggle &&
+      !sidebar &&
+      toggle.getAttribute('aria-label') === '展开标签树'
+    ) {
       toggle.click();
     } else if (toggle && !toolbar) {
-      const crumb = Array.from(document.querySelectorAll<HTMLElement>('a')).find(
-        (a) => a.textContent?.trim() === '本地库' && isVisible(a),
-      );
+      const crumb = Array.from(
+        document.querySelectorAll<HTMLElement>('a'),
+      ).find((a) => a.textContent?.trim() === '本地库' && isVisible(a));
       if (crumb) crumb.click();
       else {
         const back = Array.from(
@@ -320,7 +323,10 @@ const openHpoiAlbumTab = () => {
       schedule();
       return;
     }
-    if (!clickedTab || !findVisibleAnchor('[data-guide="hpoi-album-filters"]')) {
+    if (
+      !clickedTab ||
+      !findVisibleAnchor('[data-guide="hpoi-album-filters"]')
+    ) {
       clickedTab = clickHpoiTab('相册');
     }
     schedule();
@@ -393,17 +399,18 @@ const xLoginSteps: RealGuideStep[] = [
     id: 'account',
     title: '打开账号登录',
     description:
-      '点击左侧栏最上面的头像，打开 X 登录窗口（也可以直接点「下一步」由引导帮你打开）。',
+      '点「下一步」会打开 X 登录窗口。只需使用本地库时，可以跳过登录。已登录的用户也可以直接结束引导。',
     target: 'sidebar-account',
     placement: 'right',
-    advanceOnClick: true,
+    action: closeAccountLoginModal,
   },
   {
     id: 'auth-token',
     title: '填写 auth_token',
     description:
-      '把浏览器里 x.com Cookie 的 auth_token 粘到这里。登录弹窗下方有「寻找 CookieString 的方法」，可以查看具体复制步骤。',
+      '仅在本机填写自己账号的 auth_token。窗口下方可查看获取方法。不要分享 Cookie 或包含这些信息的截图。',
     action: openAccountLoginModal,
+    cleanup: closeAccountLoginModal,
     target: 'account-modal-auth-token',
     placement: 'bottom',
   },
@@ -412,6 +419,8 @@ const xLoginSteps: RealGuideStep[] = [
     title: '填写 ct0',
     description:
       '把同一个 x.com Cookie 里的 ct0 值粘贴到这里。auth_token 和 ct0 两项都填写完整后再提交。',
+    action: openAccountLoginModal,
+    cleanup: closeAccountLoginModal,
     target: 'account-modal-ct0',
     placement: 'bottom',
   },
@@ -419,34 +428,27 @@ const xLoginSteps: RealGuideStep[] = [
     id: 'submit',
     title: '确认登录',
     description:
-      '点击「确定」提交。校验成功后左上角会显示你的头像与用户名；如果提示失败，请检查 Cookie 是否过期或代理是否可用。未填完也可以先点「下一步」，之后再回来登录。',
+      '点「确定」提交。校验成功后左上角会显示头像与用户名。如果失败，请检查 Cookie 是否过期或代理是否可用。暂时不登录也可以结束引导。',
     action: openAccountLoginModal,
+    cleanup: closeAccountLoginModal,
     target: 'account-modal-submit',
     placement: 'left',
   },
 ];
 
-const onboardingXLoginSteps: RealGuideStep[] = xLoginSteps.map((s) => ({
-  ...s,
-  description:
-    s.id === 'account'
-      ? '登录 X：点击左侧栏最上面的头像，填入 auth_token 和 ct0。已登录的话可以直接点「下一步」；暂时不想登录也可以稍后处理。'
-      : s.id === 'submit'
-        ? '填好后点「确定」完成登录；成功后左上角会显示头像和用户名。已登录或暂不登录可直接点「下一步」。'
-        : s.description,
-}));
+// 启动引导只介绍登录入口，完整登录演示由用户从「探索」章节单独选择。
 
 export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'onboarding',
     title: '启动引导',
-    description: '首次启动的基础设置引导：保存目录、代理、登录 X，以及按需开启扩展功能',
+    description: '按需设置保存目录、代理，了解账号入口',
     steps: [
       {
         id: 'welcome',
         title: '欢迎使用 P-Spider',
         description:
-          '先花 1 分钟完成基础设置：保存目录、网络代理和登录 X；随后会介绍几个可按需开启的扩展功能。\n随时可以点「跳过」，之后在右上角「?」→ 启动引导里重新观看。',
+          '想下载作品，先选保存目录。想看作者更新，再到「探索」查找并订阅作者。整理本地库可以跳过登录。引导只会在你主动选择时播放，随时可按 Esc 退出。',
       },
       {
         id: 'save-path',
@@ -472,7 +474,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'proxy',
         title: '确认网络代理 · 状态',
         description:
-          '确认代理已启用。默认「使用系统代理」：App 会自动读取 Windows 系统代理的实际地址，请确保代理软件已开启「系统代理」。也可以关闭系统代理改用手动代理，或使用下方「内置代理（Clash 订阅）」。Pawchive / hpoi 等国内可直连站点会自动直连。',
+          '默认读取 Windows 系统代理。需要代理时，先看这里是否检测到正确地址。使用手动代理或内置代理的说明可以在帮助里搜索「代理」。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-proxy',
@@ -482,19 +484,39 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'proxy-address',
         title: '核对代理端口是否一致',
         description:
-          '请核对代理软件的本地 HTTP / 混合端口与这里是否一致（Clash 默认 7890、v2rayN 默认 10809；使用系统代理时这里会自动读取，无需手填）。填写或切换后，可以点「测试代理连接」确认能正常访问 X——端口不一致是登录 X 失败最常见的原因。',
+          '使用系统代理时无须手填。手动设置时，请核对代理软件的 HTTP 或混合端口。点「测试代理连接」可以检查是否能访问 X。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-proxy-address',
         placement: 'bottom',
       },
-      ...onboardingXLoginSteps,
+      {
+        id: 'account-entry',
+        title: '按需登录账号',
+        description:
+          'X 从左上角登录，具体步骤在「使用指南 → 探索与添加作者 → X 登录」。pixiv 在「设置 → 站点」登录。Pawchive 和本地库可以直接使用。',
+        target: 'sidebar-account',
+        placement: 'right',
+      },
+      {
+        id: 'finish',
+        title: '基础设置完成',
+        description:
+          '现在可以去「探索」添加作者，回「动态」看更新。想了解资讯和启动器，可在「第一次使用与新版入口」一章选择「开启资讯和启动器」。',
+      },
+    ],
+  },
+  {
+    id: 'extensions',
+    sectionId: 'start',
+    title: '开启资讯和启动器',
+    description: '按需开启 fig-memo、moeyo、HPOI 和启动器',
+    steps: [
       {
         id: 'figmemo',
         title: '按需开启 · fig-memo',
         description:
-          '扩展功能默认关闭，可按需开启：fig-memo 是一个专注于美少女手办评测的日文博客网站（本软件收录的是 fig-memo R18 / fig-memo-r18.site 的文章）。开启后左侧栏出现入口，可按分类订阅追新评测文章、按需建库，并用左侧标签树（分类 / 厂商 / 年份）筛选；文章内支持 WD14 视觉标签筛选、hpoi 关联、收藏和保存图片到本地。\n想用就点一下开关，不需要就直接点「下一步」。',
-        action: closeAccountLoginModal,
+          '开启后在「资讯 → fig-memo」浏览评测。可以按厂商和标签筛选，收藏文章，关联 HPOI 词条或保存图片。保持当前设置请点「下一步」。',
         route: 'settings',
         settingsTab: 'sites',
         target: 'settings-figmemo-enable',
@@ -505,7 +527,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'moeyo',
         title: '按需开启 · moeyo',
         description:
-          'moeyo 是日本老牌手办评测网站。开启后左侧栏出现入口：可按分类订阅追新 / 建库、用标签树筛选，支持 WD14 视觉标签、收藏和保存文章图片；文章详情会提取「发售元 / 商品名 / 比例」方便到 hpoi 搜索同款，若 fig-memo 也有同词条文章还能一键跳转查看。不需要就点「下一步」。',
+          '开启后在「资讯 → moeyo」按分类、年份查找评测。详情可以收藏、保存文章或查看关联的 HPOI 词条。有同一词条的 fig-memo 文章时，还可直接跳过去。',
         route: 'settings',
         settingsTab: 'sites',
         target: 'settings-moeyo-enable',
@@ -516,7 +538,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'hpoi',
         title: '按需开启 · HPOI 情报',
         description:
-          'HPOI 是一个中文手办模型资料库与社区网站。开启后左侧栏出现 hpoi 入口，可浏览手办情报（新品 / 资讯）、搜索手办词条与相册、收藏词条；时间流也会纳入所选分类的 hpoi 情报（手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型，可多选）。登录 hpoi 后还可查看 R18 内容与「只看收藏相关」情报，并可选安装离线索引加速搜索。不需要就点「下一步」。',
+          '开启后在「资讯 → HPOI」查词条、看情报和相册。勾选的分类也会出现在「动态」。在词条里直接切换到其他资讯站点，切回来可以接着读。',
         route: 'settings',
         settingsTab: 'sites',
         target: 'settings-hpoi-enable',
@@ -527,33 +549,158 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'launcher',
         title: '按需开启 · 启动器',
         description:
-          '启动器把常用的 exe / 快捷方式 / 文件夹收进左侧栏，按标签树分类，单击选中、双击启动；默认关闭，需要就点开关，不需要就点「下一步」。',
+          '需要集中管理程序、快捷方式或文件夹时，打开「启用启动器」，再到「更多功能 → 启动器」添加。只想了解时点「完成」即可。',
         route: 'settings',
         settingsTab: 'tools',
         target: 'settings-launcher-enable',
         placement: 'bottom',
-        advanceOnClick: true,
-      },
-      {
-        id: 'finish',
-        title: '基础设置完成',
-        description:
-          '左侧栏可以切换时间流 / X主页 / 本地库 / 订阅等功能。想深入了解某个功能，点右上角「?」打开使用指南，每个词条里都有对应的真机引导；也可以随时在「启动引导」里重新观看。',
       },
     ],
   },
   {
+    id: 'start',
+    sectionId: 'start',
+    title: '认识新版入口',
+    description: '从侧栏、动态右下角和底栏找到常用功能',
+    steps: [
+      {
+        id: 'navigation',
+        title: '先选要做的事',
+        description:
+          '「动态」看更新，「探索」找作者，「本地库」整理文件。开启手办站点后会出现「资讯」。展开「更多功能」可找到设置、统计和关于。',
+        target: 'main-navigation',
+        placement: 'right',
+      },
+      {
+        id: 'bell',
+        title: '从动态管理订阅',
+        description:
+          '点右下角的铃铛可以查看作者、检查时间和出错原因。常用时，可以在订阅列表旁点「固定到侧栏」。',
+        route: 'timeline',
+        target: 'timeline-subscriptions',
+        placement: 'left',
+      },
+      {
+        id: 'queue',
+        title: '从底栏找下载',
+        description:
+          '点底栏的任意位置都能打开下载队列。在「已完成」里点「打开目录」就能找到文件。',
+        target: 'download-status',
+        placement: 'top',
+      },
+    ],
+  },
+  {
+    id: 'subscriptions',
+    sectionId: 'subscriptions',
+    title: '查看和排查订阅',
+    description: '查找作者、理解检查时间并确认刷新范围',
+    steps: [
+      {
+        id: 'list',
+        title: '订阅管理在哪里',
+        description:
+          '从「动态」右下角的铃铛进入这里。可切换详细和精简视图，也可以固定到侧栏。新增作者请先去「探索」。',
+        route: 'subscription',
+        target: 'subscriptions-toolbar',
+      },
+      {
+        id: 'filters',
+        title: '找到要检查的作者',
+        description:
+          '有订阅后，这里可以搜昵称、用户名或 ID，再按平台、接收方式和状态筛选。切换视图会保留条件。点「清除筛选」看全部作者。',
+        target: 'subscriptions-filters',
+      },
+      {
+        id: 'timestamps',
+        title: '怎样判断检查是否成功',
+        description:
+          '「上次成功检查」和「上次失败尝试」分别保留，比较时间即可判断先后。「最近发现新作」记录程序发现更新的时间。精简视图可悬停在头像上方的时间处查看三项。',
+      },
+      {
+        id: 'check',
+        title: '只检查一位作者',
+        description:
+          '出错时先看「错误详情」，再对该作者点「立即检查」。精简视图请右键卡片。「刷新全部订阅」会检查筛选范围外和暂停的作者。这个引导不会发起检查。',
+        target: 'subscriptions-toolbar',
+      },
+    ],
+  },
+  {
+    id: 'downloads',
+    sectionId: 'downloads',
+    title: '看进度、重试和找文件',
+    description: '从底栏打开队列，找到失败或完成的任务',
+    steps: [
+      {
+        id: 'status',
+        title: '任何页面都能打开队列',
+        description:
+          '底栏显示下载中的任务和速度。「待处理」包括等待和暂停的任务。点「下一步」进入下载管理。',
+        target: 'download-status',
+        placement: 'top',
+      },
+      {
+        id: 'tabs',
+        title: '先看任务状态',
+        description:
+          '「下载中」包括排队、传输和暂停的任务。用「下载批次」按作者、时间或编号找同一次提交。切到「错误」仍保留所选批次，重试前请核对按钮上的数量。遇到限流请等到恢复时间。',
+        route: 'download-management',
+        target: 'download-tabs',
+      },
+      {
+        id: 'file',
+        title: '定位已完成的文件',
+        description:
+          '在「已完成」里点「打开」查看文件，或点「打开目录」定位文件夹。删除任务会保留已经下载的文件。点标题旁的「返回」可回到原页面。',
+        target: 'download-tabs',
+      },
+    ],
+  },
+  {
+    id: 'agent',
+    sectionId: 'agent',
+    title: '快照与访问权限',
+    description: '了解纸飞机和智能体收件目录',
+    steps: [
+      {
+        id: 'snapshot',
+        title: '纸飞机会把快照送到哪里',
+        description:
+          '未设收件目录时，点纸飞机会复制页面快照。设置后，快照会写入指定目录。这个引导不会复制或发送内容。',
+        target: 'agent-snapshot',
+        placement: 'bottom',
+      },
+      {
+        id: 'access',
+        title: '按需授权',
+        description:
+          '只传快照时可关闭「实时访问」。需要智能体操作本地库时，先核对目录和权限。选「逐次确认」可以在复制、移动或删除前查看预览。',
+        route: 'settings',
+        settingsTab: 'general',
+        target: 'settings-agent',
+      },
+    ],
+  },
+  {
+    id: 'x-login',
+    sectionId: 'browse',
+    title: 'X 登录',
+    description: '按需打开 X 登录窗口',
+    steps: xLoginSteps,
+  },
+  {
     id: 'timeline',
     sectionId: 'timeline',
-    title: '时间流：来源、标签与右键功能',
+    title: '浏览动态与标签筛选',
     description:
       '从时间流的内容来源讲起，串起标签筛选、相关设置，以及图片右键菜单里的复制、切割图像和 WD14 识别',
     steps: [
       {
         id: 'overview',
-        title: '时间流是什么',
+        title: '在动态看更新',
         description:
-          '时间流把 X / Pawchive / pixiv 的订阅刷新结果、X 转贴、fig-memo / moeyo 新文章和 hpoi 情报，合并成一条按发布时间倒序排列的列表；内容即使还没下载也会显示（fig-memo / moeyo / hpoi 需先开启对应功能）。这里只聚合近 N 天（默认 7 天，可设 1~30 天）。',
+          '「动态」汇总近期订阅更新、转贴、已开启的手办评测和 HPOI 情报，按发布时间倒序排列。默认显示近 7 天，未下载的作品也能看到。设置中这部分仍叫「时间流」。',
         route: 'timeline',
         target: 'timeline-overview',
         placement: 'bottom',
@@ -627,7 +774,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'refresh',
         title: '手动刷新与自动刷新',
         description:
-          '点右下角刷新：并行检查所有订阅（含转贴更新）并更新 hpoi 情报，完成后重新汇总时间流，过程中显示「更新订阅 done/total · 新增 N」。另外每 20 分钟会自动刷新 fig-memo / moeyo 站点列表和 hpoi 情报——自动刷新不会触发订阅检查，X / Pawchive / pixiv 想刷新要手动点这里。',
+          '右下角的刷新会检查全部订阅，包含暂停的作者，并更新已开启的 HPOI 情报。动态页每 20 分钟自动刷新资讯列表。作者按各自的间隔定时检查。',
         target: 'timeline-refresh-btn',
         placement: 'left',
       },
@@ -669,9 +816,9 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
       },
       {
         id: 'finish',
-        title: '时间流要点回顾',
+        title: '找不到某条动态时',
         description:
-          '记住三件事：① 时间流只聚合近 N 天内容，所有来源按发布时间倒序混排；② 标签筛选按钮和日期刻度条在右下角，手动刷新检查订阅，自动刷新只更新站点列表与 hpoi 情报；③ 图片右键可复制、切割、WD14 识别和保存到本地，对应预设分别在「下载 → 图片切割」与「工具与数据 → 视觉识别（WD14）」。',
+          '先清除标签筛选，再看「设置 → 常规 → 时间流」里的保留天数。要确认订阅是否检查成功，点动态右下角的铃铛看检查时间。',
         route: 'timeline',
       },
     ],
@@ -679,22 +826,30 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'browse',
     sectionId: 'browse',
-    title: '浏览与订阅：X主页 / Pawchive / pixiv',
+    title: '在探索里找作者',
     description:
       '三个平台页面布局一致：检索 → 信息卡 → 下载配置（订阅 / 观察）→ 媒体网格；依次看每个平台的入口与差异',
     steps: [
       {
-        id: 'x-search',
-        title: 'X主页 · 检索与共同布局',
+        id: 'site-tabs',
+        title: '在顶部切换站点',
         description:
-          'X主页、Pawchive、pixiv 三个页面的布局几乎一致：顶部搜索栏 → 点「加载 / 检索」→ 信息卡 → 下载配置 → 媒体网格（无限滚动，悬停卡片才显示操作）。先看 X主页：支持用户名 / @用户名 / 主页链接 / 推文链接，需要先登录 X（未登录时输入框禁用并提示先登录）；搜索历史可点击重新检索或「清空」。未加载用户时引导会显示「示例」预览。',
+          '侧栏「探索」把原来的 X 主页、Pawchive 和 pixiv 放在一起。先点顶部的站点标签，再粘贴该站的链接或 ID。',
+        route: 'home',
+        target: 'site-navigation',
+      },
+      {
+        id: 'x-search',
+        title: 'X · 加载作者',
+        description:
+          '从左上角登录 X 后，可以输入用户名、@用户名、主页链接或推文链接。没有加载作者时，引导会用带「示例」标记的内容说明操作。',
         route: 'home',
         target: 'browse-search',
         placement: 'bottom',
       },
       {
         id: 'x-user',
-        title: 'X主页 · 用户信息卡',
+        title: 'X · 用户信息卡',
         description:
           '加载成功后出现用户信息卡：头像、昵称、共 N 个媒体、@用户名，点击卡片可跳转到 x.com 主页。没有真实数据时这里显示带「示例」标记的信息卡、配置与网格，方便了解布局。',
         target: 'browse-user-info',
@@ -702,7 +857,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
       },
       {
         id: 'x-config',
-        title: 'X主页 · 下载配置、订阅与观察',
+        title: 'X · 下载配置、订阅与观察',
         description:
           '下载配置：日期范围（至今 / 7 天 / 15 天 / 1 个月 / 6 个月 / 1 年）、媒体类型（视频 / 照片 / GIF，至少选一种）、转推（订阅时一并抓取转推，只进时间流不下载，默认关）、下载源「帖子」（能下更早但较慢）/「媒体」（更快）；点「开始下载」创建任务。下方选择刷新间隔（15 分钟~1 天）：订阅 = 自动检查并下载新内容；👀 观察 = 只进时间流不下载；已订阅 / 已观察可点击取消。',
         target: 'browse-download-config',
@@ -710,9 +865,9 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
       },
       {
         id: 'x-grid',
-        title: 'X主页 · 媒体网格与单条下载',
+        title: 'X · 媒体网格与单条下载',
         description:
-          '网格每张卡片是一条媒体：悬停显示「打开推文 / 下载图片 / 下载视频 / 下载 GIF（视频）」；视频右下角显示时长、GIF 有角标；滚动到底自动加载更多，没有更多时提示「列表没有更多数据了」。单条下载和批量任务都会出现在左侧栏「下载管理」。',
+          '网格每张卡片是一条媒体：悬停显示「打开推文 / 下载图片 / 下载视频 / 下载 GIF（视频）」；视频右下角显示时长、GIF 有角标；滚动到底自动加载更多，没有更多时提示「列表没有更多数据了」。单条下载和批量任务都会出现在窗口底栏打开的下载队列。',
         target: 'browse-media-grid',
         placement: 'top',
       },
@@ -720,7 +875,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'paw-search',
         title: 'Pawchive · 检索创作者',
         description:
-          '切到 Pawchive：布局与 X主页相同，但不需要 X 登录。搜索框填创作者链接或 ID（如 https://pawchive.pw/fanbox/user/3316400 或 3316400），按钮叫「检索」；格式错误会在下方提示；搜索历史与 X主页共用。未检索时同样显示示例预览。',
+          '在「探索」顶部切到 Pawchive。输入创作者链接或数字 ID，点「检索」。这里无需登录 X。没有检索结果时，引导会用示例预览说明操作。',
         route: 'archiver',
         target: 'browse-search',
         placement: 'bottom',
@@ -754,7 +909,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'pixiv-settings-login',
         title: 'pixiv · 前往设置登录',
         description:
-          '设置 → 站点 → pixiv 登录区域。方式一「浏览器登录（推荐）」：点「打开 pixiv 登录页」→ 在浏览器完成登录（验证码 / 两步验证都在浏览器完成），一般会自动回跳并完成登录；若停在 accounts.pixiv.net/post-redirect 或提示打开 pixiv，点「打开」等它跳完；实在不行就把地址栏以 pixiv://account/login?code=… 结尾的整段粘到右侧输入框，点「完成登录」（code 约 30 秒有效）。方式二「高级 / 兜底」：粘贴 refresh_token 后点「保存并校验 refresh_token」；右侧显示「已登录：用户名（@账号 · ID）」即成功，「清除登录」可退出。登录成功后回到 pixiv 页面再加载画师。',
+          '点「打开 pixiv 登录页」，在浏览器完成验证。导航测试版不会注册系统回调。如果拿到 pixiv://account/login?code=… 地址，请尽快把完整地址粘回这里并点「完成登录」。不要分享登录地址或令牌。',
         route: 'settings',
         settingsTab: 'sites',
         target: 'settings-pixiv-login',
@@ -781,7 +936,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'finish',
         title: '三平台对照与收尾',
         description:
-          '共同流程：输入 → 加载 → 看信息卡 → 选配置 → 开始下载（或单条下载）→ 到「下载管理」看进度；订阅自动下载新内容，👀 观察只进时间流，订阅刷新结果也会进时间流。差异：X 需登录、有转推/下载源选项、网格按单条媒体；Pawchive 无需登录、按帖子下载整帖附件或 MEGA、目录固定创作者名/帖子标题；pixiv 需 refresh_token、按作品类型筛选与订阅、网格按单件作品。左侧栏「订阅」页可统一管理 / 一键刷新 / 导入导出订阅。',
+          '在作者页选择「观察」只看更新，选择「订阅」可自动下载新作。旧作按需手动下载。回「动态」点铃铛管理订阅，从底栏打开下载队列查看进度。',
         route: 'home',
       },
     ],
@@ -789,7 +944,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'library',
     sectionId: 'library',
-    title: '本地库：库根、标签、视觉识别与图片操作',
+    title: '整理文件与识别标签',
     description:
       '从本地库的库根与标签树讲起，进入示例文件夹体验详情、视觉筛选与图片查看，再串起 WD14 与图片切割设置',
     steps: [
@@ -936,7 +1091,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'figmemo-moeyo',
     sectionId: 'figmemo-moeyo',
-    title: 'fig-memo 与 moeyo：列表、标签树、详情与 hpoi 关联',
+    title: '浏览评测与关联词条',
     description:
       '两个评测文章站布局和操作高度类似：以 fig-memo 为主讲列表、标签树、视觉识别与详情，最后看 moeyo 的差异',
     steps: [
@@ -1041,7 +1196,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'hpoi',
     sectionId: 'hpoi',
-    title: 'HPOI 情报：搜索、情报、相册、收藏与登录',
+    title: '搜索词条与浏览相册',
     description:
       '从 hpoi 页面结构讲起：搜索、情报流、词条详情与浮动按钮、相册、收藏，再回到设置里的时间流分类、登录与离线索引',
     steps: [
@@ -1077,7 +1232,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'detail',
         title: '词条详情',
         description:
-          '词条详情顶部：返回 / 返回主页 / 在浏览器打开。正文贴近 hpoi 网页端：大图 + 信息表 + 进程 + 商品介绍 + 图集 + 实物图 + 相关相册 + 评论；还会列出关联的 moeyo / fig-memo 文章（一篇直接跳转，多篇进入选择列表）；相关相册可点开；厂商 / 作品 / 角色等引用可点进实体页。',
+          '点情报可以看词条详情、图集和关联评测。想暂时去看别的站点，直接用上方「资讯」标签切换。切回 HPOI 会保留词条和阅读位置。点「返回」或「返回主页」才会离开当前详情。',
         action: openFirstHpoiIntel,
         target: 'hpoi-detail-toolbar',
         placement: 'bottom',
@@ -1122,7 +1277,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'settings-timeline',
         title: '相关设置 · 启用与进时间流分类',
         description:
-          '设置 → 站点 → hpoi：打开「启用 hpoi 情报」后左侧栏出现 hpoi 入口，时间流也会纳入 hpoi 情报；「进时间流的分类」可勾选 手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型（都不勾 = 时间流不显示 hpoi，但仍可在 hpoi 页面单独浏览）；打开「只看收藏相关」后，时间流只保留已收藏词条，或其关联厂商 / 作品 / 角色有新情报的条目。',
+          '设置 → 站点 → hpoi：打开「启用 hpoi 情报」后可从「资讯」进入 HPOI，时间流也会纳入 hpoi 情报；「进时间流的分类」可勾选 手办 / 动漫模型 / Doll娃娃 / 毛绒布偶 / 真实模型（都不勾 = 时间流不显示 hpoi，但仍可在 hpoi 页面单独浏览）；打开「只看收藏相关」后，时间流只保留已收藏词条，或其关联厂商 / 作品 / 角色有新情报的条目。',
         route: 'settings',
         settingsTab: 'sites',
         target: 'settings-hpoi-timeline',
@@ -1157,14 +1312,13 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
     id: 'launcher',
     sectionId: 'launcher',
     title: '启动器：启动项、标签树与多库',
-    description:
-      '启动器把常用程序 / 快捷方式 / 文件夹收进侧栏：搜索、添加、拖拽、标签树、多库管理',
+    description: '从更多功能进入启动器，添加应用和管理标签',
     steps: [
       {
         id: 'launcher-toolbar',
         title: '启动器是什么 · 搜索与添加',
         description:
-          '启动器把常用的 exe / 快捷方式（.lnk、.url）/ 文件夹集中到侧栏：单击选中、双击启动。顶部搜索框可按名称或标签过滤，右侧显示数量；「添加应用」可一次选多个 exe / 快捷方式，「添加文件夹」选择目录；也可以直接把 exe / 快捷方式 / 文件夹拖进页面，把图片拖到卡片上可设为图标。新用户空启动器会显示带「示例」标记的启动项与示例标签，添加真实启动项后自动隐藏。',
+          '「设置 → 工具与数据」里启用启动器后，从「更多功能 → 启动器」进入。点「添加应用」选择程序或快捷方式，也可以直接拖进来。单击选中，双击启动。',
         route: 'launcher',
         target: 'launcher-toolbar',
         placement: 'bottom',
@@ -1199,14 +1353,13 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
     id: 'interface',
     sectionId: 'appearance',
     title: '界面、侧栏与主题',
-    description:
-      '侧栏自定义、仅显示图标、设置二级导航、界面主题与应用常用设置',
+    description: '侧栏自定义、仅显示图标、设置二级导航、界面主题与应用常用设置',
     steps: [
       {
         id: 'sidebar',
         title: '侧栏自定义',
         description:
-          '设置 → 常规 → 侧栏：「仅显示图标」开启后侧栏变窄、只留图标（悬停显示名称）；点「编辑侧边栏」可调整页面顺序与显示 / 隐藏（X主页 / Pawchive / 本地库 / 启动器 / 统计 / fig-memo / moeyo / hpoi / pixiv 可隐藏；时间流 / 订阅 / 下载管理 / 设置 / 关于 常显不可隐藏），隐藏当前所在页面会自动跳回时间流。',
+          '在「更多功能 → 设置 → 常规 → 侧栏」打开「仅显示图标」可缩窄侧栏。点「编辑侧边栏」可调整探索、资讯和更多功能组内的顺序及可见性。订阅管理在动态右下角，下载队列在窗口底部。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-sidebar',
@@ -1216,7 +1369,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'sidebar-modal',
         title: '编辑侧边栏',
         description:
-          '弹窗里每一行是一个页面：用上下箭头调整顺序，开关控制显示 / 隐藏，右侧标注「显示 / 已隐藏 / 常显」。只有可隐藏页面能关掉开关；确认后立即生效。',
+          '用上下箭头调整组内顺序，开关控制页面是否显示。找不到某个站点时，请检查这里的可见性，以及「站点」里的启用开关。',
         action: openSettingsSidebarModal,
         cleanup: closeSettingsSidebarModal,
         target: 'settings-sidebar-modal',
@@ -1226,7 +1379,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'settings-nav',
         title: '设置二级导航与可折叠面板',
         description:
-          '设置页左侧二级导航分为 常规 / 下载 / 站点 / 工具与数据，点击即切换右侧内容（引导会自动帮你切分组）。本地库、fig-memo、启动器的左侧标签树都有竖条折叠按钮（‹ 折叠、› 展开）；视觉筛选等浮窗可拖动标题栏、可折叠、可关闭，位置会记住。',
+          '设置页左侧有常规、下载、站点、工具与数据四组。退出引导后可按 Ctrl+F 搜索设置，用方向键选择、Enter 定位。本地库、fig-memo、启动器的标签树可以折叠。视觉筛选等浮窗可以拖动标题栏，位置会记住。',
         target: 'settings-tab-general',
         placement: 'right',
       },
@@ -1242,7 +1395,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'app-extra',
         title: '应用常用设置',
         description:
-          '同一区域还有：关闭窗口时（最小化到托盘 / 退出 / 每次询问）、记住关闭选择（关闭后不再弹询问）、开机自启动（方便订阅自动检查）、记录日志文件与「打开日志文件夹」（出问题时再开）。这些设置会随「用户数据备份 / 全量迁移」一起保存。',
+          '在这里选择关窗口时最小化到托盘或退出。导航测试版不会修改 Windows 开机自启动项。排查问题时可以开启日志并重启复现。',
         target: 'settings-app-extra',
         placement: 'bottom',
       },
@@ -1251,7 +1404,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'data',
     sectionId: 'data',
-    title: '数据与备份：用户数据备份与全量迁移',
+    title: '备份、迁移与撤销',
     description:
       '区分「用户数据备份 zip」与「全量迁移 .pspider」，并说明数据目录与导入注意事项',
     steps: [
@@ -1259,7 +1412,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'backup',
         title: '用户数据备份与订阅导出',
         description:
-          '设置 → 工具与数据 → 订阅与数据：「导出订阅 / 导入订阅」只处理订阅 JSON（追加式，已存在自动跳过）；「导出用户数据」生成 zip，包含设置、应用状态、订阅、本地库标签与库根、启动器、fig-memo / moeyo 标签与收藏、转贴记录、hpoi 收藏等（不含下载历史与站点缓存，体积小）；「导入用户数据」恢复后需要重启，原文件会自动保留为 *.pre-import 备份。',
+          '「导入订阅」追加 JSON 里的新作者，跳过已有订阅。「导入用户数据」会用 ZIP 覆盖相应数据文件，原文件备份为 *.pre-import。恢复后要重启，不能使用全量迁移的撤销功能。',
         route: 'settings',
         settingsTab: 'tools',
         target: 'settings-backup',
@@ -1269,15 +1422,25 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'full-sync',
         title: '全量迁移（换电脑）',
         description:
-          '换电脑或重装前用「导出全部数据」生成 .pspider 数据包（含下载历史、溯源、视觉标签、库分类与封面、订阅、启动器等，不含 Cookie 和日志）；新电脑点「导入数据（增量）」选择数据包：导入只做并集、冲突以本机为准、可重复执行，会自动把旧保存路径映射到当前下载目录并重建 history.db，完成后需重启，原文件保留为 *.bak-import-* 备份。',
+          '点「导出全部数据」生成 .pspider 包。图片和视频请单独复制。在新电脑先设置下载目录，再点「导入数据（增量）」预览。确认后合并，冲突以本机为准，导入后需重启。',
+        route: 'settings',
+        settingsTab: 'tools',
         target: 'settings-full-sync',
+        placement: 'bottom',
+      },
+      {
+        id: 'undo',
+        title: '预览撤销范围',
+        description:
+          '「撤销上次导入」只适用于最近一次实际写入的全量迁移。取消预览不会改动数据。请保留 *.bak-import-*，等下载结束后再点「撤销并重启」。相关文件有后续改动时程序会停止撤销。',
+        target: 'settings-undo-import',
         placement: 'bottom',
       },
       {
         id: 'finish',
         title: '数据与备份要点',
         description:
-          '程序数据都在 %APPDATA%\\p-spider。只备份设置 / 订阅 / 标签 / 收藏用「用户数据备份 zip」；要连同下载历史 / 视觉标签 / 库分类封面一起搬到新电脑用「全量迁移 .pspider」。Cookie、登录态和日志不在备份包里，换机后需要重新登录 X / pixiv / hpoi；hpoi 离线索引也在 设置 → 站点 → hpoi 里单独导入 / 更新；下载的图片 / 视频文件本身还是放在你设置的保存目录里，需要单独拷贝。',
+          '只备份常用偏好、订阅、标签和收藏可用用户数据 ZIP。换机时用全量迁移包，并单独复制图片和视频。登录、代理、密钥和智能体授权留在本机。旧包可能含有敏感信息，请勿分享。',
       },
     ],
   },
@@ -1309,7 +1472,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'image-search-setting',
         title: '资源管理器右键以图搜图',
         description:
-          '在 Windows 资源管理器里右键图片文件 →「用 P-Spider 以图搜图」（Win11 在「显示更多选项」里），会调用 Google Lens：本地图先上传取公开地址再打开结果页。设置 → 工具与数据 → 以图搜图：当前搜索引擎 Google Lens；「资源管理器右键」开关默认开启，点「去除右键菜单」后今后启动不再自动注册，需要时再打开开关即可恢复；如果右键菜单没出现，先确认开关已开启并重启资源管理器或重新启动应用。',
+          '导航测试版不会在 Windows 资源管理器中添加或移除右键菜单。已有入口可能由其他版本注册。使用 Google Lens 搜图会先上传本地图片以获取公开地址，请勿上传私密图片。',
         route: 'settings',
         settingsTab: 'tools',
         target: 'settings-image-search',
@@ -1327,7 +1490,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'builtin-proxy-block',
         title: '使用内置代理',
         description:
-          '如果不想另装代理软件：先点「安装内核」，再填入 Clash 订阅链接并打开「启用」。启用后应用所有请求走内置 mihomo 核心的本地端口，可在这里选择节点和测速；手动修改上面的代理设置会自动关闭内置代理。本机没有 IPv6 时会自动过滤 IPv6-only 节点。',
+          '需要内置代理时，先安装内核，填入自己的 Clash 订阅链接并开启。这里可以选择节点和测速。修改系统代理选项或手动地址会关闭内置代理。请妥善保管订阅链接。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-builtin-proxy',
@@ -1342,14 +1505,62 @@ export function getRealGuideTour(id: string | null): RealGuideTour | null {
   return REAL_GUIDE_TOURS.find((t) => t.id === id) ?? null;
 }
 
-/** 解析本次要播放的步骤（按 when() 过滤，在引导开始时求值一次） */
-export function resolveRealGuideSteps(tour: RealGuideTour): RealGuideStep[] {
-  return tour.steps.filter((step) => {
-    if (!step.when) return true;
-    try {
-      return step.when();
-    } catch {
-      return true;
-    }
-  });
+// 只在用户主动播放时解析可用页面。没有可演示的页面时指出开关位置，无需代用户启用。
+export function resolveRealGuideSteps(
+  tour: RealGuideTour,
+  visibleRoutes: ReadonlySet<string>,
+): RealGuideStep[] {
+  const pages = tour.steps
+    .map((s) => s.route)
+    .filter((id): id is string => !!id && id !== 'settings');
+  if (pages.length && !pages.some((id) => visibleRoutes.has(id))) {
+    const news = tour.id === 'hpoi' || tour.id === 'figmemo-moeyo';
+    const launcher = tour.id === 'launcher';
+    const target = news
+      ? tour.id === 'hpoi'
+        ? 'settings-hpoi-enable'
+        : 'settings-figmemo-enable'
+      : launcher
+        ? 'settings-launcher-enable'
+        : 'settings-sidebar';
+    return [
+      {
+        id: 'enable-page',
+        title: '先让页面显示出来',
+        description:
+          (news
+            ? '先在「站点」启用需要的资讯站点。'
+            : launcher
+              ? '先在「工具与数据」启用启动器。'
+              : '') +
+          '如果页面已隐藏，请到「常规 → 侧栏 → 编辑侧边栏」恢复显示，之后重新播放本章引导。',
+        route: 'settings',
+        settingsTab: news ? 'sites' : launcher ? 'tools' : 'general',
+        target,
+      },
+    ];
+  }
+  // 后续步骤通常省略所在页面。补齐后，跨页点「上一步」也能回到正确的页面。
+  let route: string | undefined;
+  let settingsTab: string | undefined;
+  return tour.steps
+    .map((step) => {
+      route = step.route ?? route;
+      settingsTab =
+        route === 'settings' ? step.settingsTab ?? settingsTab : undefined;
+      return { ...step, route, settingsTab };
+    })
+    .filter((step) => {
+      if (step.route && !visibleRoutes.has(step.route)) return false;
+      if (step.id === 'pixiv-settings-login' && !visibleRoutes.has('pixiv'))
+        return false;
+      if (step.id === 'moeyo-timeline' && !visibleRoutes.has('moeyo'))
+        return false;
+      if (!step.when) return true;
+      try {
+        return step.when();
+      } catch {
+        return true;
+      }
+    });
 }

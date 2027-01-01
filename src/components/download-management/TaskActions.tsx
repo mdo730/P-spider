@@ -16,7 +16,7 @@ export interface TaskActionsProps {
 export const TaskActions: React.FC<TaskActionsProps> = React.memo(
   ({ actions }) => {
     return (
-      <ul className="flex space-x-3 text-sm">
+      <ul className="flex gap-2 whitespace-nowrap text-sm">
         {actions.map((action) => (
           <li key={action.name}>
             <button

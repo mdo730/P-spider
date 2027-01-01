@@ -19,7 +19,8 @@ import {
 import type { SnapshotTarget } from './agent-snapshot';
 import { getAgentFigmemoTarget } from './agent-figmemo';
 import { agentLibraryPermission, handleAgentLibrary } from './agent-library';
-import type { LibraryArgs } from './agent-library';
+import { handleLibraryFileDuplicates } from './agent-library-file-duplicates';
+import type { FileDuplicateArgs } from './agent-library-file-duplicates';
 import { handleAgentLibraryMerge } from './agent-library-merge';
 import { queryLibraryDownloadRoute } from './agent-library-routing';
 import { confirmationFailure } from './agent-confirmation';
@@ -27,6 +28,7 @@ import type { ConfirmationFailure, PendingAgentConfirmation } from './agent-conf
 import { searchHpoiCatalogue } from './hpoi-catalogue';
 import { fetchHpoiItemById, findHpoiCandidates, hpoiDetailUrl } from './hpoi';
 import type { HpoiMatch } from './hpoi';
+import { diagnosePawchiveDownload } from './pawchive-diagnostic';
 import { testProxyConnection } from './proxy-test';
 
 const visibleRoutes = () => {
@@ -42,7 +44,8 @@ const visibleRoutes = () => {
   );
 };
 
-interface ActionArgs extends LibraryArgs {
+interface ActionArgs extends FileDuplicateArgs {
+  probe?: boolean;
   id?: string;
   page?: string;
   query?: string;
@@ -327,6 +330,9 @@ export async function handleLiveAction(
         ),
       });
     }
+    case 'diagnose_pawchive_download':
+      if (!args.id) return { status: 'failed', message: '请指定 Pawchive 下载任务。' };
+      return done(await diagnosePawchiveDownload(args.id, args.probe === true));
     case 'test_proxy':
       await context.progress('running');
       try {
@@ -361,6 +367,9 @@ export async function handleLiveAction(
     case 'move_library_folder':
     case 'trash_library_folder':
       return handleAgentLibrary(method, args, context);
+    case 'plan_library_file_duplicates':
+    case 'recycle_library_duplicate_files':
+      return handleLibraryFileDuplicates(method, args, context);
     case 'plan_library_author_merge':
     case 'apply_library_author_merge':
       return handleAgentLibraryMerge(method, args, context);

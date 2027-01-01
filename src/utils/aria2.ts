@@ -21,6 +21,17 @@ export interface AriaTask {
 
 export type AriaGid = string;
 
+function hideTransferToken(message: string): string {
+  return message.replace(/(127[.]0[.]0[.]1:[0-9]+[/]download[/][A-Fa-f0-9]+[/])[A-Fa-f0-9]+/g, '$1[hidden]');
+}
+
+function redactTaskError(task: AriaTask): AriaTask {
+  return typeof task?.errorMessage === 'string'
+    ? { ...task, errorMessage: hideTransferToken(task.errorMessage) }
+    : task;
+}
+
+
 class Aria2 {
   #ready = false;
   get ready() {
@@ -33,6 +44,14 @@ class Aria2 {
   #child?: Child;
   #invokeId = 0;
   #globalOptions: Record<string, string> = {};
+  #engineVersion?: string;
+  get engineVersion(): string | undefined {
+    return this.#engineVersion;
+  }
+  #appliedProxyUrl?: string;
+  get appliedProxyUrl(): string | undefined {
+    return this.#ws?.readyState === WebSocket.OPEN ? this.#appliedProxyUrl : undefined;
+  }
   #callbackMap = new Map<number, (data: any) => void>();
 
   get #tokenParam() {
@@ -128,7 +147,8 @@ class Aria2 {
     // 先挂消息监听，再校验 RPC 鉴权（避免连到占用端口且 secret 不同的旧进程却无感知）
     this.#ws!.addEventListener('message', this.#onWsMessage);
     try {
-      await this.invoke('aria2.getVersion');
+      const info = await this.invoke('aria2.getVersion');
+      this.#engineVersion = typeof info?.version === 'string' ? info.version : undefined;
     } catch (err) {
       try {
         this.#ws!.close();
@@ -226,11 +246,12 @@ class Aria2 {
   }
 
   async updateProxy(proxyUrl: string) {
-    this.#log?.info('Update proxy url:', proxyUrl);
+    this.#appliedProxyUrl = undefined;
     await this.#updateGlobalOptions({
       ...this.#globalOptions,
       'all-proxy': proxyUrl,
     });
+    if (this.#globalOptions['all-proxy'] === proxyUrl) this.#appliedProxyUrl = proxyUrl;
   }
 
   async #invoke(
@@ -246,24 +267,27 @@ class Aria2 {
         method,
         params,
       };
-      this.#log?.debug(`Call ${method} id=${id}`, payload);
+      // Transfer URLs may contain local one-use credentials. Do not include RPC tokens in logs.
+      const omitDetails = ['aria2.addUri', 'aria2.tellStatus', 'system.multicall', 'aria2.getUris'].includes(method);
+      this.#log?.debug("Call " + method + " id=" + id, omitDetails ? undefined : params.slice(1));
       this.#ws!.send(JSON.stringify(payload));
 
       this.#callbackMap.set(id, (data: any) => {
         if (data.error) {
           const err = new Error(
-            `Aria2 调用 ${method} 失败：${data.error.message}`,
+            'Aria2 调用 ' + method + ' 失败：' +
+              hideTransferToken(String(data.error.message)),
           );
           this.#log?.error(
             `Return ${method} id=${id} error=`,
-            data.error,
+            err.message,
             'params=',
-            params,
+            omitDetails ? undefined : params.slice(1),
           );
           reject(err);
           return;
         }
-        this.#log?.debug(`Return ${method} id=${id}`, data.result);
+        this.#log?.debug(`Return ${method} id=${id}`, omitDetails ? undefined : data.result);
         resolve(data.result);
       });
     });
@@ -287,7 +311,7 @@ class Aria2 {
   async tellStatus(gid: AriaGid): Promise<AriaTask>;
   async tellStatus(gid: AriaGid[]): Promise<Record<AriaGid, AriaTask>>;
   async tellStatus(gid: AriaGid | AriaGid[]) {
-    if (!Array.isArray(gid)) return this.invoke('aria2.tellStatus', gid);
+    if (!Array.isArray(gid)) return redactTaskError(await this.invoke('aria2.tellStatus', gid));
 
     const results = await aria2.batchInvoke(
       gid.map((id) => ({
@@ -299,7 +323,7 @@ class Aria2 {
     const resultMap = R.pipe(
       R.flatten,
       R.filter<any>(R.isNotNil),
-      R.map<any, [string, any]>((r: AriaTask) => [r.gid, r]),
+      R.map<any, [string, any]>((r: AriaTask) => [r.gid, redactTaskError(r)]),
       R.fromPairs,
     )(results);
 

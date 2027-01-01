@@ -1,45 +1,31 @@
 import { PropsWithChildren, ReactNode, createContext, useContext } from 'react';
 import { SettingFilled } from '@ant-design/icons';
+import { SETTINGS_SECTIONS, type SettingsSection } from '../../content/settings-search';
 
 export interface SectionProps extends PropsWithChildren {
-  title: string;
-  name: string;
+  name: SettingsSection;
   titleIcon?: ReactNode;
 }
 
-const context = createContext<Pick<SectionProps, 'name'>>({
-  name: '',
-});
+const context = createContext({ name: '' });
+export const SettingsTabContext = createContext<string | null>(null);
 
-/** 设置页分组上下文：当前激活分组 + 区块名→分组映射（用于左栏二级导航筛选区块） */
-export interface SettingsTabCtx {
-  active: string;
-  groupOf: (sectionName: string) => string;
-}
-export const SettingsTabContext = createContext<SettingsTabCtx | null>(null);
-
-export const Section: React.FC<SectionProps> = ({
-  name,
-  title,
-  children,
-  titleIcon = <SettingFilled />,
-}) => {
+export const Section: React.FC<SectionProps> = ({ name, children, titleIcon = <SettingFilled /> }) => {
   // 有分组上下文时，只显示当前分组下的区块
   const tab = useContext(SettingsTabContext);
-  if (tab && tab.groupOf(name) !== tab.active) {
+  const { title, group } = SETTINGS_SECTIONS[name];
+  if (tab && group !== tab) {
     return null;
   }
   return (
     <context.Provider value={{ name }}>
       <section
         className="mb-4 bg-app-surface p-4 border-[1px] rounded-md"
+        data-settings-section={name}
         aria-label={title}
       >
         <h2 className="font-bold text-xl mb-4 flex items-center">
-          <span
-            className="text-ant-color-primary transform translate-y-[1px]"
-            aria-hidden
-          >
+          <span className="text-ant-color-primary transform translate-y-[1px]" aria-hidden>
             {titleIcon}
           </span>
           <span className="ml-2">{title}</span>

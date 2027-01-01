@@ -1,6 +1,6 @@
 [package]
 name = "p-spider"
-version = "1.9.3"
+version = "2.0.0"
 description = "A spider for P"
 authors = ["you"]
 license = ""
@@ -30,6 +30,7 @@ tokio = { version = "1", features = ["fs", "io-util", "time"] }
 regex = "1"
 # 本地流式媒体代理（把远程视频/音频经代理转发给 WebView，支持 Range 边下边播）
 tiny_http = "0.12"
+httpdate = "1.0"
 percent-encoding = "2"
 # 缩略图在 Rust 端生成（解码/缩放/编码），避免占用 WebView 主线程导致白屏/OOM
 image = { version = "0.24", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
@@ -56,9 +57,11 @@ clipboard-win = "5"
 windows-sys = { version = "0.52", features = [
   "Win32_Foundation",
   "Win32_System_Threading",
+  "Win32_System_Registry",
   "Win32_System_JobObjects",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Storage_FileSystem",
+  "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",

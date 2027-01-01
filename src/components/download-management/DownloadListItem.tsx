@@ -15,9 +15,12 @@ import React from 'react';
 import { DownloadTask } from '../../interfaces/DownloadTask';
 import { useDownloadStore } from '../../stores/download';
 import { showInFolder } from '../../utils/shell';
+import { diagnosePawchiveDownload } from '../../services/pawchive-diagnostic';
 import { mediaProxyUrl } from '../../utils/media-proxy';
+import { RemoteThumb } from '../archiver/RemoteThumb';
 import { StatusText } from './StatusText';
 import { TaskAction, TaskActions } from './TaskActions';
+import { batchLabel, batchStamp } from '../../utils/download-batches';
 
 function formatSpeed(bytesPerSec: number): string {
   if (!bytesPerSec || bytesPerSec <= 0) return '';
@@ -40,40 +43,26 @@ function formatSize(bytes: number): string {
 export interface DownloadListItemProps {
   task: DownloadTask;
   itemClientHeight: number;
-  itemGap: number;
 }
 
 export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
   ({ task: t, itemClientHeight }) => {
     const { message } = App.useApp();
-    const {
-      removeDownloadTask,
-      pauseDownloadTask,
-      unpauseDownloadTask,
-      redownloadTask,
-      stopAutoRetryTask,
-    } = useDownloadStore((s) => ({
-      removeDownloadTask: s.removeDownloadTask,
-      pauseDownloadTask: s.pauseDownloadTask,
-      unpauseDownloadTask: s.unpauseDownloadTask,
-      batchRemoveDownloadTasks: s.batchRemoveDownloadTasks,
-      redownloadTask: s.redownloadTask,
-      batchRedownloadTask: s.batchRedownloadTask,
-      stopAutoRetryTask: s.stopAutoRetryTask,
-    }));
+    const { removeDownloadTask, pauseDownloadTask, unpauseDownloadTask, redownloadTask, stopAutoRetryTask } =
+      useDownloadStore((s) => ({
+        removeDownloadTask: s.removeDownloadTask,
+        pauseDownloadTask: s.pauseDownloadTask,
+        unpauseDownloadTask: s.unpauseDownloadTask,
+        redownloadTask: s.redownloadTask,
+        stopAutoRetryTask: s.stopAutoRetryTask,
+      }));
     const actionRedownload: TaskAction = {
       name: '重新下载',
       onClick: async () => {
         try {
           await redownloadTask(t.gid);
-          const still = useDownloadStore
-            .getState()
-            .downloadTasks.find((x) => x.gid === t.gid);
-          if (
-            still &&
-            still.status === 'error' &&
-            (still.nextRetryAt ?? 0) > Date.now()
-          ) {
+          const still = useDownloadStore.getState().downloadTasks.find((x) => x.gid === t.gid);
+          if (still && still.status === 'error' && (still.nextRetryAt ?? 0) > Date.now()) {
             message.info('已加入重试队列，将在冷却结束后自动重试');
           } else {
             message.success('已开始重新下载该任务');
@@ -92,7 +81,11 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
     const actionPause: TaskAction = {
       name: '暂停',
       onClick: async () => {
-        await pauseDownloadTask(t.gid);
+        try {
+          await pauseDownloadTask(t.gid);
+        } catch {
+          message.warning('任务正在提交或状态已变化，请稍后再暂停');
+        }
       },
       icon: <PauseOutlined />,
       primary: true,
@@ -101,7 +94,11 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
     const actionUnpause: TaskAction = {
       name: '继续',
       onClick: async () => {
-        await unpauseDownloadTask(t.gid);
+        try {
+          await unpauseDownloadTask(t.gid);
+        } catch {
+          message.warning('暂时无法继续，请检查任务状态和站点冷却时间');
+        }
       },
       icon: <CaretRightFilled />,
       primary: true,
@@ -168,10 +165,35 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
       icon: <FolderFilled />,
     };
 
+    const actionDiagnose: TaskAction = {
+      name: '诊断原图',
+      onClick: async () => {
+        const result = await diagnosePawchiveDownload(t.gid, true);
+        const status = 'status' in result ? result.status : undefined;
+        const descriptions: Record<number, string> = {
+          200: '原图服务接受请求。',
+          206: '原图服务接受分段请求。',
+          403: '原图服务拒绝访问。',
+          404: '原图地址未找到。',
+          429: '原图服务要求限流，队列已进入冷却。',
+        };
+        const info = status
+          ? 'HTTP ' + status + ' · ' + (descriptions[status] ?? '已收到原图服务响应。')
+          : result.message;
+        const deadline = 'cooldownUntil' in result ? result.cooldownUntil : undefined;
+        const lines = [info];
+        if ('downloadPolicyDenied' in result && result.downloadPolicyDenied) {
+          lines.push('Pawchive 返回了下载工具访问限制。请暂停重试，稍后单条复测。');
+        }
+        if (deadline) lines.push('恢复时间：' + new Date(deadline).toLocaleString());
+        await dialog.message(lines.filter(Boolean).join('\n'), { title: 'Pawchive 原图诊断' });
+      },
+    };
+
     const errorActions: TaskAction[] = [
       actionRedownload,
-      ...(!t.autoRetryDisabled &&
-      ((t.ariaRetryCountRemains ?? 0) > 0 || !!t.retryingAt)
+      ...(t.source === 'pawchive' ? [actionDiagnose] : []),
+      ...(!t.autoRetryDisabled && ((t.ariaRetryCountRemains ?? 0) > 0 || !!t.retryingAt)
         ? [actionStopRetry]
         : []),
       actionDelete,
@@ -194,7 +216,9 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
           }}
           title="打开原帖页"
         >
-          {t.media.thumbUrl ? (
+          {t.source === 'pawchive' && t.media.thumbUrl ? (
+            <RemoteThumb src={t.media.thumbUrl} alt="" className="w-full h-full object-cover" />
+          ) : t.media.thumbUrl ? (
             <img
               src={mediaProxyUrl(t.media.thumbUrl)}
               loading="lazy"
@@ -206,67 +230,56 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
             </div>
           )}
         </a>
-        <div className="ml-4 overflow-hidden pr-4 w-full h-full">
-          <p
-            title={t.fileName}
-            className="text-ellipsis overflow-hidden whitespace-nowrap font-bold mt-2"
-          >
+        <div className="ml-3 min-w-0 overflow-hidden pr-3 w-full">
+          <p title={t.fileName} className="text-ellipsis overflow-hidden whitespace-nowrap font-bold mt-2">
             {t.fileName}
           </p>
-          <a
-            href={t.post.creator?.profileUrl || 'javascript:void(0);'}
-            title={`跳转到 ${t.post.creator?.name || t.post.creator?.username || '未知用户'} 的主页`}
-            target="_blank"
-            rel="noreferrer"
-            className="text-xs flex items-center space-x-1 w-fit text-ant-color-text-secondary bg-app-surface-2 p-1 rounded-full pr-2 overflow-hidden"
-          >
-            <Avatar
-              src={
-                t.post.creator?.avatar
-                  ? mediaProxyUrl(t.post.creator.avatar)
-                  : undefined
-              }
-              size={20}
-            />
-            <span>{t.post.creator?.name || '未知用户'}</span>
-            {t.post.creator?.username && (
-              <span>@{t.post.creator.username}</span>
-            )}
-          </a>
+          <div className="flex items-center gap-2">
+            <a
+              href={t.post.creator?.profileUrl || 'javascript:void(0);'}
+              title={`跳转到 ${t.post.creator?.name || t.post.creator?.username || '未知用户'} 的主页`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs flex items-center space-x-1 w-fit text-ant-color-text-secondary bg-app-surface-2 p-1 rounded-full pr-2 overflow-hidden"
+            >
+              {t.source === 'pawchive' && t.post.creator?.avatar ? (
+                <div className="size-8 overflow-hidden rounded-full">
+                  <RemoteThumb src={t.post.creator.avatar} alt="" className="size-8 object-cover" />
+                </div>
+              ) : (
+                <Avatar
+                  src={t.post.creator?.avatar ? mediaProxyUrl(t.post.creator.avatar) : undefined}
+                  size={20}
+                />
+              )}
+              <span className="truncate">{t.post.creator?.name || '未知用户'}</span>
+              {t.post.creator?.username && <span className="truncate">@{t.post.creator.username}</span>}
+            </a>
+            <span className="ml-auto shrink-0 text-xs text-app-text-4" title={batchLabel(t)}>
+              {t.isMega ? 'MEGA · ' : ''}
+              {batchStamp(t)}
+            </span>
+          </div>
           <div className="mt-2">
             <TaskActions
               actions={
                 t.isMega
                   ? R.cond([
                       [R.equals('active'), R.always([actionDelete])],
-                      [
-                        R.equals('error'),
-                        R.always([actionRedownload, actionDelete]),
-                      ],
-                      [
-                        R.equals('complete'),
-                        R.always([actionOpen, actionOpenDir, actionDelete]),
-                      ],
+                      [R.equals('error'), R.always([actionRedownload, actionDelete])],
+                      [R.equals('complete'), R.always([actionOpen, actionOpenDir, actionDelete])],
                       [R.T, R.always([])],
                     ])(t.status)
                   : R.cond([
                       [
-                        R.equals('active'),
+                        (status: string) => status === 'active' || status === 'waiting',
                         R.always([actionPause, actionDelete]),
                       ],
-                      [
-                        R.equals('paused'),
-                        R.always([actionUnpause, actionDelete]),
-                      ],
+                      [R.equals('paused'), R.always([actionUnpause, actionDelete])],
                       [R.equals('error'), R.always(errorActions)],
                       [
                         R.equals('complete'),
-                        R.always([
-                          actionOpen,
-                          actionOpenDir,
-                          actionRedownload,
-                          actionDelete,
-                        ]),
+                        R.always([actionOpen, actionOpenDir, actionRedownload, actionDelete]),
                       ],
                       [R.T, R.always([])],
                     ])(t.status)
@@ -287,15 +300,11 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
           </div>
           <div className="text-xs text-app-text-4 mt-0.5 flex items-center gap-2">
             {t.downloadSpeed ? (
-              <span className="text-ant-color-primary font-medium">
-                {formatSpeed(t.downloadSpeed)}
-              </span>
+              <span className="text-ant-color-primary font-medium">{formatSpeed(t.downloadSpeed)}</span>
             ) : null}
             <span>
               {formatSize(t.completeSize)}
-              {t.totalSize && t.totalSize !== Infinity
-                ? ` / ${formatSize(t.totalSize)}`
-                : ''}
+              {t.totalSize && t.totalSize !== Infinity ? ` / ${formatSize(t.totalSize)}` : ''}
             </span>
           </div>
           <div>

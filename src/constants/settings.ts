@@ -19,7 +19,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   app: {
     writeLogs: false,
-    autoStart: true,
+    autoStart: false,
     closeAction: 'minimize',
     rememberCloseChoice: true,
     spectator: false,
@@ -39,13 +39,13 @@ export const DEFAULT_SETTINGS: Settings = {
   imageSearch: {
     engine: 'google_lens',
     saucenaoKey: '',
-    // 资源管理器右键「以图搜图」默认开启（启动时自动注册）
-    explorerMenu: true,
+    // 导航测试版默认关闭，不改动系统右键菜单。
+    explorerMenu: false,
   },
   guide: {
     // 旧版假界面新手引导自动弹出标记（已由真机「启动引导」取代）
     showOnStart: false,
-    // 新版真机启动引导：新装默认未完成（首次启动自动播放）；老用户迁移时标记已完成不强制弹出
+    // 记录用户是否看过启动引导，兼容旧版配置。出
     onboardingDone: false,
   },
   subscription: {

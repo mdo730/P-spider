@@ -1,5 +1,6 @@
 import { dialog, invoke } from '@tauri-apps/api';
 import dayjs from 'dayjs';
+import { importWithLibraryVisualInvalidation } from './library-visual';
 
 export interface SyncFileStat {
   name: string;
@@ -14,6 +15,24 @@ export interface SyncResult {
   newRoot: string;
   totalAdded: number;
   files: SyncFileStat[];
+  skippedLocalOnly: string[];
+}
+
+export interface UndoPreview {
+  batch: string;
+  stamp: number;
+  restore: string[];
+  remove: string[];
+  mappings: number;
+  conflicts: string[];
+}
+
+export function previewImportUndo() {
+  return invoke<UndoPreview | null>('preview_import_undo');
+}
+
+export function requestImportUndo(batch: string) {
+  return invoke<void>('request_import_undo', { batch });
 }
 
 /** 导出全部非派生数据（不含 Cookie / 日志 / 缓存）。 */
@@ -46,5 +65,7 @@ export async function pickAndPreviewImport(): Promise<
 
 /** 真正导入（并集，冲突以本机为准）。完成后需要重启应用。 */
 export async function applyImport(src: string): Promise<SyncResult> {
-  return await invoke<SyncResult>('import_all_data', { src, dryRun: false });
+  return importWithLibraryVisualInvalidation(() =>
+    invoke<SyncResult>('import_all_data', { src, dryRun: false }),
+  );
 }

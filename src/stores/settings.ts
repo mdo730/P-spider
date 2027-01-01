@@ -25,20 +25,23 @@ export const useSettingsStore = create(
         const store = get();
         const newSettings = R.assocPath([name, key], value)(store) as Settings;
         store.update(newSettings);
-        log.info('UpdateSettings', `${name}.${key}`, value);
+        log.info('UpdateSettings', `${name}.${key}`);
       },
     }),
     {
       name: 'settings',
       version: CURRENT_SETTINGS_VERSION,
       storage: createTauriFileStorage(),
+      // 换机包只携带可移植的偏好，同版本的稀疏配置也要补齐本机默认值。
+      merge: (saved, current) =>
+        R.mergeDeepRight(current, (saved || {}) as Settings) as SettingsStore,
       onRehydrateStorage: () => {
         return async (state, error) => {
           if (error) return;
 
           // 如果没有默认保存路径，设置为系统 Downloads 文件夹所在地
           if (!state?.download.saveDirBase) {
-            const dir = await path.downloadDir();
+            const dir = await path.join(await path.appDataDir(), 'downloads');
             useSettingsStore.setState({
               download: R.mergeDeepRight(state!.download, {
                 saveDirBase: dir,
