@@ -1,3 +1,4 @@
+import { FOOTER_PAGES } from '../constants/navigation';
 import { useMemo } from 'react';
 import { applySidebarOrder } from '../constants/routes';
 import { useFigmemoStore } from '../stores/figmemo';
@@ -16,7 +17,7 @@ export function useVisibleNavigationRoutes() {
   return useMemo(() => {
     const enabled: Record<string, boolean> = { figmemo, moeyo, intel, launcher };
     return applySidebarOrder(sidebar?.order).filter(
-      (route) => !sidebar?.hidden?.includes(route.id) && enabled[route.id] !== false,
+      (route) => FOOTER_PAGES.includes(route.id) || (!sidebar?.hidden?.includes(route.id) && enabled[route.id] !== false),
     );
   }, [figmemo, moeyo, intel, launcher, sidebar?.hidden, sidebar?.order]);
 }

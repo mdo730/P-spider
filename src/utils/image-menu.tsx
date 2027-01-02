@@ -4,12 +4,12 @@ import {
   FolderOpenOutlined,
   LinkOutlined,
   ScissorOutlined,
-  SendOutlined,
   TagsOutlined,
 } from '@ant-design/icons';
 import { MenuProps } from 'antd';
 import { useSettingsStore } from '../stores/settings';
-import { useAgentImageStore } from '../stores/agent-image';
+import assistantIcon from '../assistant/icon.png';
+import { imageReference, useAgentImageStore } from '../stores/agent-image';
 import { useWd14PromptStore } from '../stores/wd14-prompt';
 import {
   copyImageUrlToClipboard,
@@ -78,8 +78,8 @@ export function imageMenuItems(
           },
           {
             key: IMAGE_MENU.agent,
-            label: '发送给智能体',
-            icon: <SendOutlined />,
+            label: '发送到助手',
+            icon: <img src={assistantIcon} alt="" className="h-4 w-4 rounded-full bg-white" />,
           },
         ]
       : []),
@@ -166,7 +166,9 @@ export async function handleImageMenuKey(
       return true;
     }
     if (key === IMAGE_MENU.agent) {
-      useAgentImageStore.getState().open(ctx);
+      const text = imageReference(ctx);
+      if (text) useAgentImageStore.setState({ reference: { text } });
+      else message.error('无法获取图片的相对位置');
       return true;
     }
     return false;

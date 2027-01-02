@@ -21,12 +21,22 @@ export interface NavEntry {
   focusId?: string;
 }
 
+interface HpoiCompany {
+  id: number;
+  name: string;
+}
+
+interface HpoiCompanyNavigation extends HpoiCompany {
+  origin?: NavEntry;
+  fromIntel: boolean;
+}
+
 const MAX_HISTORY = 50;
 
 export interface RouteStore {
   route: Route | null;
   setRoute: (route: Route) => void;
-  openPanel: (page: 'subscription' | 'download-management', errorsOnly?: boolean) => void;
+  openPanel: (page: 'subscription' | 'download-management') => void;
   returnFromPanel: () => void;
   subscriptionFilter: SubscriptionFilter;
   setSubscriptionFilter: (update: SubscriptionFilter | ((previous: SubscriptionFilter) => SubscriptionFilter)) => void;
@@ -38,6 +48,10 @@ export interface RouteStore {
    */
   openArticle: (page: string, postId: string, origin?: NavEntry | null) => void;
   clearPendingArticle: () => void;
+  pendingHpoiCompany: HpoiCompanyNavigation | null;
+  /** id 是厂商 URL 中的 ID；跨站详情传入来源 page 和 postId。 */
+  openHpoiCompany: (company: HpoiCompany, origin?: NavEntry) => void;
+  consumeHpoiCompany: (entry: HpoiCompanyNavigation, useIntelHistory: boolean) => boolean;
   /** 导航历史栈（详情「← 返回」用） */
   history: NavEntry[];
   clearHistory: () => void;
@@ -48,15 +62,18 @@ export const useRouteStore = create<RouteStore>((set, get) => ({
   route: null,
   setRoute: (route: Route) => {
     if (route.id !== get().route?.id) startRouteSample(route.id);
-    set({
+    set((state) => ({
       route,
-    });
+      pendingHpoiCompany: route.id === 'intel' ? state.pendingHpoiCompany : null,
+    }));
     setRouteToHash(route);
   },
-  openPanel: (page, errorsOnly) => {
+  openPanel: (page) => {
     const route = ROUTES.find((entry) => entry.id === page);
     if (!route) return;
-    if (errorsOnly && page === 'subscription') set({ subscriptionFilter: { status: 'error' } });
+    if (page === 'subscription' && ['alerts', 'error'].includes(get().subscriptionFilter.status ?? '')) {
+      set({ subscriptionFilter: {} });
+    }
     const origin = get().route;
     if (origin?.id === page) return;
     if (origin) {
@@ -85,19 +102,56 @@ export const useRouteStore = create<RouteStore>((set, get) => ({
   pendingArticle: null,
   openArticle: (page: string, postId: string, origin?: NavEntry | null) => {
     const route = ROUTES.find((r) => r.id === page) || null;
-    if (route) {
-      if (origin !== null) {
-        const entry = origin || { page: get().route?.id || page };
-        set((s) => ({
-          history: [...s.history, entry].slice(-MAX_HISTORY),
-        }));
-      }
-      if (route.id !== get().route?.id) startRouteSample(route.id);
-      set({ route, pendingArticle: { page, postId } });
-      setRouteToHash(route);
-    }
+    if (!route) return;
+    if (route.id !== get().route?.id) startRouteSample(route.id);
+    set((state) => {
+      const entry = origin === null
+        ? null
+        : origin ?? state.pendingHpoiCompany?.origin ?? { page: state.route?.id || page };
+      return {
+        route,
+        history: entry ? [...state.history, entry].slice(-MAX_HISTORY) : state.history,
+        pendingArticle: { page, postId },
+        pendingHpoiCompany: null,
+      };
+    });
+    setRouteToHash(route);
   },
   clearPendingArticle: () => set({ pendingArticle: null }),
+  pendingHpoiCompany: null,
+  openHpoiCompany: ({ id, name }, origin) => {
+    const route = ROUTES.find((entry) => entry.id === 'intel');
+    const label = name.trim();
+    if (!route || !Number.isSafeInteger(id) || id <= 0 || !label) return;
+    const state = get();
+    const currentPage = state.route?.id;
+    if (currentPage !== route.id) startRouteSample(route.id);
+    set({
+      route,
+      pendingArticle: null,
+      pendingHpoiCompany: {
+        id,
+        name: label,
+        origin: origin ?? state.pendingHpoiCompany?.origin ??
+          (currentPage && currentPage !== route.id ? { page: currentPage } : undefined),
+        fromIntel: state.pendingHpoiCompany?.fromIntel ??
+          (currentPage === route.id && !state.pendingArticle),
+      },
+    });
+    setRouteToHash(route);
+  },
+  // 等 Intel 确认打开后才记录来源，避免被新导航替换的请求留下历史条目。
+  consumeHpoiCompany: (entry, useIntelHistory) => {
+    const state = get();
+    if (state.route?.id !== 'intel' || state.pendingHpoiCompany !== entry) return false;
+    set({
+      pendingHpoiCompany: null,
+      history: !useIntelHistory && entry.origin
+        ? [...state.history, entry.origin].slice(-MAX_HISTORY)
+        : state.history,
+    });
+    return true;
+  },
   history: [],
   clearHistory: () => set({ history: [] }),
   popHistory: () => {

@@ -567,7 +567,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'navigation',
         title: '先选要做的事',
         description:
-          '「动态」看更新，「探索」找作者，「本地库」整理文件。开启手办站点后会出现「资讯」。展开「更多功能」可找到设置、统计和关于。',
+          '「动态」看更新，「探索」找作者，「本地库」整理文件。开启手办站点后会出现「资讯」。侧栏底部是「设置」和「关于」，「关于」出现红点时有新版本可用。',
         target: 'main-navigation',
         placement: 'right',
       },
@@ -660,22 +660,22 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
   {
     id: 'agent',
     sectionId: 'agent',
-    title: '快照与访问权限',
-    description: '了解纸飞机和智能体收件目录',
+    title: '助手与访问权限',
+    description: '查看本机状态和智能体权限',
     steps: [
       {
-        id: 'snapshot',
-        title: '纸飞机会把快照送到哪里',
+        id: 'assistant',
+        title: '打开右侧助手',
         description:
-          '未设收件目录时，点纸飞机会复制页面快照。设置后，快照会写入指定目录。这个引导不会复制或发送内容。',
-        target: 'agent-snapshot',
+          '首次打开选择「允许」或「仅聊天」。底部可选 Codex 或 DSH。右键图片可把相对位置直接放进助手输入框。',
+        target: 'assistant',
         placement: 'bottom',
       },
       {
         id: 'access',
         title: '按需授权',
         description:
-          '只传快照时可关闭「实时访问」。需要智能体操作本地库时，先核对目录和权限。选「逐次确认」可以在复制、移动或删除前查看预览。',
+          '可在这里重新选择助手权限。需要智能体操作本地库时，先核对目录和权限。选「逐次确认」可以在复制、移动或删除前查看预览。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-agent',
@@ -1359,7 +1359,7 @@ export const REAL_GUIDE_TOURS: RealGuideTour[] = [
         id: 'sidebar',
         title: '侧栏自定义',
         description:
-          '在「更多功能 → 设置 → 常规 → 侧栏」打开「仅显示图标」可缩窄侧栏。点「编辑侧边栏」可调整探索、资讯和更多功能组内的顺序及可见性。订阅管理在动态右下角，下载队列在窗口底部。',
+          '在「设置 → 常规 → 侧栏」打开「仅显示图标」可缩窄侧栏。点「编辑侧边栏」可调整探索、资讯和更多功能组内的顺序及可见性。订阅管理在动态右下角，下载队列在窗口底部。',
         route: 'settings',
         settingsTab: 'general',
         target: 'settings-sidebar',

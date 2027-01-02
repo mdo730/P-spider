@@ -2,7 +2,7 @@ import { dialog } from '@tauri-apps/api';
 import { App, Button } from 'antd';
 import { useSize } from 'ahooks';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { FixedSizeList } from 'react-window';
+import { FixedSizeList, type ListChildComponentProps } from 'react-window';
 import { DownloadTask } from '../../interfaces/DownloadTask';
 import { runQueueAction } from '../../stores/download';
 import { acceptsAction, batchLabel, type QueueAction } from '../../utils/download-batches';
@@ -18,6 +18,15 @@ export interface DownloadListProps {
 }
 const ITEM_CLIENT_HEIGHT = 144;
 const actions = { pause: '暂停', resume: '继续', retry: '重试', remove: '移除' };
+
+// 保持行组件的类型稳定，否则每次轮询都会重新挂载整行并重置进度动画。
+function DownloadRow({ index, style, data }: ListChildComponentProps<DownloadTask[]>) {
+  return (
+    <div style={style}>
+      <DownloadListItem itemClientHeight={ITEM_CLIENT_HEIGHT} task={data[index]} />
+    </div>
+  );
+}
 
 export const DownloadList: React.FC<DownloadListProps> = ({
   filter,
@@ -119,11 +128,7 @@ export const DownloadList: React.FC<DownloadListProps> = ({
               setRange([visibleStartIndex, visibleStopIndex]);
             }}
           >
-            {({ index, style, data }) => (
-              <div style={style}>
-                <DownloadListItem itemClientHeight={ITEM_CLIENT_HEIGHT} task={data[index]} />
-              </div>
-            )}
+            {DownloadRow}
           </FixedSizeList>
         )}
       </div>

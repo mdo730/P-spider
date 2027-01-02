@@ -551,6 +551,7 @@ pub fn get_auto_start() -> bool {
 /// 退出应用（托盘/关闭选择框用，可靠退出方式）
 #[tauri::command]
 pub fn quit_app(app: tauri::AppHandle) {
+  crate::codex::shutdown();
   app.exit(0);
 }
 

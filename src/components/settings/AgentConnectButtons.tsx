@@ -1,5 +1,5 @@
-import { CopyOutlined } from '@ant-design/icons';
-import { App, Button } from 'antd';
+import { CopyOutlined, DownOutlined } from '@ant-design/icons';
+import { App, Button, Dropdown } from 'antd';
 import { useRef, useState } from 'react';
 import { agentClients, copyAgentSetup } from '../../services/agent-connect';
 import type { AgentClient } from '../../services/agent-connect';
@@ -25,24 +25,20 @@ export function AgentConnectButtons() {
   };
 
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap gap-2">
-        {agentClients.map((client) => (
-          <Button
-            key={client}
-            size="small"
-            icon={<CopyOutlined />}
-            loading={pending === client}
-            disabled={Boolean(pending) && pending !== client}
-            onClick={() => void copy(client)}
-          >
-            复制给 {client}
-          </Button>
-        ))}
-      </div>
-      <p className="text-xs text-app-text-4">
-        把接入指令粘贴到智能体的本机对话，让它帮你完成配置。
-      </p>
-    </div>
+    <Dropdown
+      trigger={['click']}
+      disabled={Boolean(pending)}
+      menu={{
+        items: agentClients.map((client) => ({
+          key: client,
+          label: '复制给 ' + client,
+          onClick: () => void copy(client),
+        })),
+      }}
+    >
+      <Button size="small" icon={<CopyOutlined />} loading={Boolean(pending)}>
+        复制 MCP 接入指令 <DownOutlined />
+      </Button>
+    </Dropdown>
   );
 }

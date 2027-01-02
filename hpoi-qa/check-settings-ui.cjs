@@ -6,7 +6,7 @@ const { SETTINGS_INDEX, SETTINGS_SECTIONS, searchSettings } = require('../src/co
 
 async function run() {
   const browser = await chromium.launch({
-    channel: 'chrome',
+    channel: process.env.PSPIDER_TEST_BROWSER || 'chrome',
     headless: true,
     chromiumSandbox: true,
   });
@@ -175,6 +175,12 @@ async function run() {
     assert.equal(failures.length, 0);
     await page.locator('[data-guide="settings-tab-general"]').click();
     assert.equal(await page.locator('main').evaluate((el) => el.scrollTop), 0);
+    const copyMenu = page.locator('[data-guide=settings-agent]').getByRole('button', { name: /复制 MCP 接入指令/ });
+    await copyMenu.click();
+    for (const client of ['Codex', 'DSH']) {
+      await page.getByRole('menuitem').filter({ hasText: '复制给 ' + client }).waitFor();
+    }
+    await copyMenu.click();
     const calls = await page.evaluate((i) => window.calls.slice(i), initial);
     const writes = calls.filter(
       ([cmd, mod, op, file]) =>

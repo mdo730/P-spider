@@ -37,7 +37,7 @@ const sample = [
 const state = () => queue.getState();
 const tasks = () => state().downloadTasks;
 queue.setState({ downloadTasks: sample });
-Object.defineProperty(aria2, 'ready', { value: true });
+Object.defineProperty(aria2, 'ready', { value: true, configurable: true });
 aria2.invoke = async (method, param) => {
   calls.push([method, param]);
   if (method === 'aria2.changeGlobalOption') return 'OK';
@@ -64,15 +64,33 @@ aria2.tellStatus = async (gid) => {
     return {
       gid: id,
       status: task?.status ?? 'waiting',
-      files: [{ path: task?.fileName ?? 'x.jpg' }],
+      files: [{ path: task?.fileName ?? 'x.jpg', length: '100' }],
       dir: 'C:/qa',
       completedLength: '5',
-      totalLength: '100',
+      totalLength: id === 'created-x2' ? '0' : '100',
+      downloadSpeed: '35',
     };
   };
   return Array.isArray(gid) ? Object.fromEntries(gid.map((id) => [id, info(id)])) : info(gid);
 };
+const { useSubscriptionProgress } = await import('./stores/subscription');
+const { useSettingsStore } = await import('./stores/settings');
+const { useRouteStore } = await import('./stores/route');
 window.qa = {
+  intel: (await import('./stores/hpoi-intel')).useHpoiIntelStore,
+  figmemo: (await import('./stores/figmemo')).useFigmemoStore,
+  moeyo: (await import('./stores/moeyo')).useMoeyoStore,
+  imageMenu: await import('./utils/image-menu'),
+  liveAction: (await import('./services/agent-live-actions')).handleLiveAction,
+  feed: await import('./services/feed'),
+  libraryRoots: (await import('./stores/library-roots')).useLibraryRootsStore,
+  updates: (await import('./stores/update')).useUpdateStore,
+  account: (await import('./stores/app-state')).useAppStateStore,
+  aria2,
+  subs: useSubscriptionStore,
+  progress: useSubscriptionProgress,
+  settings: useSettingsStore,
+  route: useRouteStore,
   createAgentSnapshot,
   newDownloadBatch,
   state,

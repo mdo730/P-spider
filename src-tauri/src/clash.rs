@@ -11,9 +11,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::Manager;
 
-static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static CHILD: Mutex<Option<(Child, u16)>> = Mutex::new(None);
+static OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Windows Job Object：把 mihomo 子进程绑到本进程，父进程结束时（含被强杀）系统自动终止子进程。
 #[cfg(windows)]
@@ -101,6 +103,7 @@ pub struct ClashStatus {
   subscription: Option<SubscriptionInfo>,
   /// 本次启动时过滤掉的「本机不可达 IPv6」节点数
   filtered_v6: usize,
+  warning: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -112,7 +115,7 @@ pub struct CoreStatus {
 
 fn app_data() -> PathBuf {
   let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-  PathBuf::from(base).join("p-spider-navigation-test")
+  PathBuf::from(base).join("p-spider")
 }
 fn core_dir() -> PathBuf {
   app_data().join("mihomo")
@@ -169,7 +172,7 @@ dns:
 proxy-providers:
   sub:
     type: file
-    path: ./sub.yaml
+    path: ./active.yaml
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
@@ -262,13 +265,16 @@ async fn fetch_subscription(
   url: &str,
   proxy_url: Option<&str>,
 ) -> Result<(String, Option<SubscriptionInfo>), String> {
-  let client = sub_client(proxy_url)?;
+  let client = sub_client(proxy_url).map_err(|_| "订阅代理地址无效")?;
   let resp = client
     .get(url)
+    .timeout(Duration::from_secs(12))
     .header("User-Agent", "clash-verge/v1.6.2")
     .send()
     .await
-    .map_err(|e| format!("拉取订阅失败：{e}"))?;
+    .map_err(|e| if e.is_timeout() { "拉取订阅超时" }
+      else if e.is_builder() { "订阅链接无效" }
+      else { "无法连接订阅服务器" })?;
   if !resp.status().is_success() {
     return Err(format!("拉取订阅失败：HTTP {}", resp.status().as_u16()));
   }
@@ -277,14 +283,14 @@ async fn fetch_subscription(
     .get("subscription-userinfo")
     .and_then(|v| v.to_str().ok())
     .and_then(parse_userinfo);
-  let body = resp.text().await.map_err(|e| e.to_string())?;
+  let body = resp.text().await.map_err(|_| "读取订阅内容失败")?;
   Ok((body, info))
 }
 
 /// 终止当前 mihomo 进程（若有）
 pub fn kill() {
   if let Ok(mut g) = CHILD.lock() {
-    if let Some(mut c) = g.take() {
+    if let Some((mut c, _)) = g.take() {
       let _ = c.kill();
       let _ = c.wait();
     }
@@ -529,34 +535,50 @@ fn filter_unreachable_v6(body: &str) -> (String, usize) {
   }
 }
 
-/// 启动内置代理：拉订阅 → 写 config → 起 mihomo → 返回状态 + 流量
-#[tauri::command]
-pub async fn clash_start(
-  subscription_url: String,
-  mixed_port: Option<u16>,
-  proxy_url: Option<String>,
-) -> Result<ClashStatus, String> {
-  kill();
-  let sub = subscription_url.trim().to_string();
-  if sub.is_empty() {
-    return Err("订阅链接为空".into());
+// 新旧订阅分开识别，缓存中不重复保存带凭据的链接。
+const SOURCE_PREFIX: &str = "# p-spider-source: ";
+
+fn valid_nodes(body: &str) -> bool {
+  let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(body) else { return false };
+  doc.get("proxies").and_then(|v| v.as_sequence()).is_some_and(|list| {
+    list.iter().any(|node| node_server_port(node).is_some()
+      && node.get("name").and_then(|v| v.as_str()).is_some()
+      && node.get("type").and_then(|v| v.as_str()).is_some())
+  })
+}
+
+fn save_nodes(path: &std::path::Path, body: &str) -> Result<(), String> {
+  let tmp = path.with_extension("yaml.tmp");
+  std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path))
+    .map_err(|_| "无法写入本地节点文件".to_string())
+}
+
+fn child_port() -> Option<u16> {
+  let mut slot = CHILD.lock().ok()?;
+  let (child, port) = slot.as_mut()?;
+  match child.try_wait() {
+    Ok(None) => Some(*port),
+    Ok(Some(_)) => { *slot = None; None }
+    Err(_) => None,
   }
-  let port = mixed_port.unwrap_or(DEFAULT_MIXED_PORT);
-  if port_in_use(port) {
-    return Err(format!("本地端口 {port} 已被占用，请换一个"));
-  }
+}
+
+fn listening(port: u16) -> bool {
+  let addr = SocketAddr::from(([127, 0, 0, 1], port));
+  TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+// active.yaml 是本次运行的候选配置。sub.yaml 只在新内核确认就绪后更新。
+async fn launch(port: u16, body: &str) -> Result<(), String> {
   let exe = mihomo_path()?;
-
-  // 拉订阅（获取内容 + 流量信息）
-  let (body, info) = fetch_subscription(&sub, proxy_url.as_deref()).await?;
-  // 本机没有 IPv6 时，剔除订阅里只能用 IPv6 连的节点（否则列表里永远是「超时」）
-  let (body, filtered_v6) = filter_unreachable_v6(&body);
-
   let dir = clash_dir();
   std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-  std::fs::write(dir.join("sub.yaml"), &body).map_err(|e| e.to_string())?;
   let cfg = write_config(port)?;
-
+  save_nodes(&dir.join("active.yaml"), body)?;
+  kill();
+  for p in [port, CONTROLLER_PORT] {
+    if port_in_use(p) { return Err(format!("本地端口 {p} 已被占用")); }
+  }
   let mut cmd = Command::new(&exe);
   cmd
     .arg("-d")
@@ -577,47 +599,119 @@ pub async fn clash_start(
     .map_err(|e| format!("启动内置代理失败：{e}"))?;
   #[cfg(windows)]
   job::assign(child.id());
-  if let Ok(mut g) = CHILD.lock() {
-    *g = Some(child);
-  }
-  // 等待 mixed-port 真正开始监听（最多 8 秒）：进程刚 spawn 时端口还没起来，
-  // 前端启动后立刻发出的登录/订阅请求会直接报连接被中止/超时。
-  if let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() {
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+  *CHILD.lock().map_err(|_| "无法记录内核状态")? = Some((child, port));
+  let ready = tokio::time::timeout(Duration::from_secs(8), async {
     loop {
-      if TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok() {
-        break;
+      if child_port().is_none() { return false; }
+      if listening(port) {
+        if let Ok(group) = clash_proxies().await {
+          if group.get("all").and_then(|v| v.as_array()).is_some_and(|all| {
+            all.iter().filter_map(|n| n.as_str()).any(|n| !matches!(n, "AUTO" | "DIRECT" | "REJECT"))
+          }) { return true; }
+        }
       }
-      if std::time::Instant::now() >= deadline {
-        break;
-      }
-      tokio::time::sleep(Duration::from_millis(80)).await;
+      tokio::time::sleep(Duration::from_millis(120)).await;
     }
-  }
-  Ok(ClashStatus {
-    running: true,
-    mixed_port: port,
-    controller: format!("127.0.0.1:{CONTROLLER_PORT}"),
-    subscription: info,
-    filtered_v6,
-  })
+  }).await;
+  if matches!(ready, Ok(true)) { return Ok(()); }
+  kill();
+  Err("内核启动失败或未加载到可用节点".into())
+}
+
+async fn refresh_nodes(sub: &str, proxy: Option<&str>)
+  -> Result<(String, Option<SubscriptionInfo>, usize), String>
+{
+  let (body, info) = fetch_subscription(sub, proxy).await?;
+  if !valid_nodes(&body) { return Err("订阅未返回有效的 Clash 节点".into()); }
+  // 域名检查可能被本机 DNS 阻塞，超时则保留原始节点。
+  let input = body.clone();
+  let filtered = tokio::time::timeout(Duration::from_secs(3),
+    tokio::task::spawn_blocking(move || filter_unreachable_v6(&input))).await;
+  let (body, count) = filtered.ok().and_then(Result::ok).unwrap_or((body, 0));
+  Ok((body, info, count))
 }
 
 #[tauri::command]
-pub fn clash_stop() -> Result<(), String> {
+pub async fn clash_start(
+  subscription_url: String,
+  mixed_port: Option<u16>,
+  proxy_url: Option<String>,
+  startup: Option<bool>,
+) -> Result<ClashStatus, String> {
+  let _guard = OPERATION.lock().await;
+  let sub = subscription_url.trim();
+  if sub.is_empty() { return Err("订阅链接为空".into()); }
+  let port = mixed_port.unwrap_or(DEFAULT_MIXED_PORT);
+  if port == CONTROLLER_PORT { return Err("本地端口与内核控制端口冲突".into()); }
+  mihomo_path()?;
+  let cache = clash_dir().join("sub.yaml");
+  let tag = format!("{SOURCE_PREFIX}{:x}", Sha256::digest(sub.as_bytes()));
+  let mut saved = std::fs::read_to_string(&cache).ok().filter(|s| valid_nodes(s));
+  // 旧版只有一份未标记的 sub.yaml。仅允许随原有的启用设置启动时接管一次。
+  if startup == Some(true) {
+    if let Some(old) = saved.as_ref().filter(|s| !s.starts_with(SOURCE_PREFIX)) {
+      let tagged = format!("{tag}\n{old}");
+      save_nodes(&cache, &tagged)?;
+      saved = Some(tagged);
+    }
+  }
+  let previous = child_port().filter(|p| listening(*p));
+  let mut status = ClashStatus {
+    running: true, mixed_port: port, controller: format!("127.0.0.1:{CONTROLLER_PORT}"),
+    subscription: None, filtered_v6: 0, warning: None,
+  };
+  // 拉取、校验阶段不停止运行中的代理，也不修改旧节点。
+  let result = match refresh_nodes(sub, proxy_url.as_deref()).await {
+    Ok((body, info, count)) => {
+      let candidate = format!("{tag}\n{body}");
+      if previous == Some(port) && saved.as_ref() == Some(&candidate)
+        && std::fs::read_to_string(clash_dir().join("active.yaml")).ok().as_ref() == Some(&candidate) {
+        status.subscription = info;
+        status.filtered_v6 = count;
+        return Ok(status);
+      }
+      match launch(port, &candidate).await {
+        Ok(()) => {
+          status.subscription = info;
+          status.filtered_v6 = count;
+          status.warning = save_nodes(&cache, &candidate).err();
+          return Ok(status);
+        }
+        Err(error) => error,
+      }
+    }
+    Err(error) => error,
+  };
+  if child_port().is_some_and(listening) {
+    return Err(format!("{result}，原代理继续运行"));
+  }
+  if let Some(backup) = saved.filter(|s| s.lines().next() == Some(tag.as_str()) || previous.is_some()) {
+    let fallback = previous.unwrap_or(port);
+    launch(fallback, &backup).await.map_err(|e| format!("{result}，恢复原代理失败：{e}"))?;
+    status.mixed_port = fallback;
+    status.warning = Some(format!("{result}，已使用上次保存的节点"));
+    return Ok(status);
+  }
+  Err(result)
+}
+
+#[tauri::command]
+pub async fn clash_stop() -> Result<(), String> {
+  let _guard = OPERATION.lock().await;
   kill();
   Ok(())
 }
 
 #[tauri::command]
 pub fn clash_status() -> Result<ClashStatus, String> {
-  let running = CHILD.lock().map(|g| g.is_some()).unwrap_or(false);
+  let port = child_port();
   Ok(ClashStatus {
-    running,
-    mixed_port: DEFAULT_MIXED_PORT,
+    running: port.is_some_and(listening),
+    mixed_port: port.unwrap_or(DEFAULT_MIXED_PORT),
     controller: format!("127.0.0.1:{CONTROLLER_PORT}"),
     subscription: None,
     filtered_v6: 0,
+    warning: None,
   })
 }
 

@@ -213,6 +213,63 @@ pub async fn hist_append(app: AppHandle, record: HistRecord) -> Result<(), Strin
   Ok(())
 }
 
+// Completed files by local download time. Never return paths or post bodies to the assistant.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaTotals {
+  images: u64,
+  videos: u64,
+  gifs: u64,
+  other: u64,
+}
+
+#[derive(Serialize, Default)]
+pub struct ActivityTotals {
+  subscription: MediaTotals,
+  manual: MediaTotals,
+}
+
+fn activity_totals(conn: &Connection, start: i64, end: i64) -> Result<ActivityTotals, String> {
+  // Count each destination once per origin. Older Pawchive records also mark ZIPs as "photo".
+  let mut stmt = conn.prepare(
+    "SELECT source,media_type,file_name FROM (
+       SELECT source,media_type,file_name,
+         ROW_NUMBER() OVER (PARTITION BY source,path_norm ORDER BY downloaded_at DESC,id DESC) AS n
+       FROM hist WHERE downloaded_at >= ?1 AND downloaded_at < ?2 AND path_norm <> ''
+     ) WHERE n=1"
+  ).map_err(|e| e.to_string())?;
+  let mut totals = ActivityTotals::default();
+  let mut rows = stmt.query([start, end]).map_err(|e| e.to_string())?;
+  while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+    let source: String = row.get(0).map_err(|e| e.to_string())?;
+    let kind: String = row.get(1).map_err(|e| e.to_string())?;
+    let file: String = row.get(2).map_err(|e| e.to_string())?;
+    let counts = match source.as_str() {
+      "subscription" => &mut totals.subscription,
+      "manual" => &mut totals.manual,
+      _ => continue,
+    };
+    let ext = file.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
+    match (kind.as_str(), ext.as_str()) {
+      ("animated_gif", _) | (_, "gif") => counts.gifs += 1,
+      ("video", _) => counts.videos += 1,
+      ("photo", "jpg" | "jpeg" | "png" | "webp" | "avif" | "bmp" | "heic" | "heif" |
+        "jfif" | "jxl" | "tif" | "tiff") => counts.images += 1,
+      _ => counts.other += 1,
+    }
+  }
+  Ok(totals)
+}
+
+#[tauri::command]
+pub async fn hist_activity_totals(app: AppHandle, start: i64, end: i64) -> Result<ActivityTotals, String> {
+  if start < 0 || end <= start || end - start > 31 * 86_400_000 {
+    return Err("统计日期范围无效".into());
+  }
+  tauri::async_runtime::spawn_blocking(move || activity_totals(&ensure_db(&app)?, start, end))
+    .await.map_err(|_| "统计下载历史失败".to_string())?
+}
+
 /// 时间流：取某时间点之后的记录（ISO 字符串按字典序即时间序）
 #[tauri::command]
 pub async fn hist_recent(
@@ -437,6 +494,23 @@ pub async fn hist_platform_segments(
 pub(crate) mod tests {
   use super::*;
 
+  #[test]
+  fn counts_by_completion_not_post_time() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(HIST_SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO hist(source,path_norm,file_name,downloaded_at,media_type) VALUES
+      ('subscription','a','a.jpg',99,'photo'),('subscription','b','b.JPG',100,'photo'),
+      ('subscription','b','b.JPG',103,'photo'),('manual','c','c.png',105,'photo'),
+      ('subscription','d','d.zip',110,'photo'),('subscription','e','e.mp4',111,'animated_gif'),
+      ('subscription','f','f.mp4',112,'video'),('subscription','g','g.png',120,'photo');").unwrap();
+    let t = activity_totals(&db, 100, 120).unwrap();
+    assert_eq!(t.subscription.images, 1);
+    assert_eq!(t.manual.images, 1);
+    assert_eq!(t.subscription.other, 1);
+    assert_eq!(t.subscription.gifs, 1);
+    assert_eq!(t.subscription.videos, 1);
+  }
+
   pub(crate) fn assert_history(dir: &Path, expected: &[&str]) {
     let conn = ensure_db_from(dir).unwrap();
     conn.execute_batch(
@@ -481,6 +555,24 @@ pub(crate) mod tests {
     assert_eq!(history_at_paths(&conn, &[source.to_owned()]).unwrap().len(), 1);
     let original: String = conn.query_row("SELECT file_path FROM hist WHERE user_id='123'", [], |row| row.get(0)).unwrap();
     assert_eq!(original, source);
+  }
+
+  #[test]
+  fn classic_history_is_available_on_first_and_second_start_without_import() {
+    let dir = std::env::temp_dir().join(format!("p-spider-history-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let legacy = serde_json::json!({
+      "postId":"classic", "tweetTime":"2026-12-31", "mediaType":"photo",
+      "filePath":r"E:\library\classic.png", "fileName":"classic.png",
+      "downloadedAt":42, "source":"subscription"
+    });
+    let original = format!("{legacy}\n");
+    let path = dir.join("downloads.jsonl");
+    std::fs::write(&path, &original).unwrap();
+    assert_history(&dir, &["classic"]);
+    assert_history(&dir, &["classic"]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

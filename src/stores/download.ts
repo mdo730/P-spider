@@ -8,7 +8,7 @@ import { CreationTask } from '../interfaces/CreationTask';
 import { DownloadFilter } from '../interfaces/DownloadFilter';
 import { DownloadBatch, DownloadTask } from '../interfaces/DownloadTask';
 import { newDownloadBatch, stillSelected, type QueueAction } from '../utils/download-batches';
-import { AriaStatus, aria2 } from '../utils/aria2';
+import { AriaStatus, type AriaTask, aria2 } from '../utils/aria2';
 import { getUserMedias, getUserTweets } from '../twitter/api';
 import { useSettingsStore } from './settings';
 import { resolveVariables } from '../utils/file-name-template';
@@ -147,8 +147,25 @@ async function skipPawchiveOutput(
     result === 'conflict' || result === 'resume' ? 'conflict' : 'unavailable');
 }
 
+function positiveBytes(value: unknown) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+// 入队时就读取首次查询的进度，短任务可能在下一轮轮询前已完成。
+function ariaProgress(status?: AriaTask | null) {
+  const file = status?.files?.length === 1 ? status.files[0] : undefined;
+  const completeSize = positiveBytes(status?.completedLength) || positiveBytes(file?.completedLength);
+  const total = positiveBytes(status?.totalLength) || positiveBytes(file?.length);
+  return {
+    completeSize,
+    totalSize: total || (status?.status === AriaStatus.Complete ? completeSize : 0),
+    downloadSpeed: positiveBytes(status?.downloadSpeed),
+  };
+}
+
 async function mergeAriaStatusToDownloadTask(
-  ariaStatus: any,
+  ariaStatus: AriaTask,
   oldTask: DownloadTask,
   now = Date.now(),
 ): Promise<DownloadTask> {
@@ -156,9 +173,7 @@ async function mergeAriaStatusToDownloadTask(
     ...oldTask,
     gid: ariaStatus.gid,
     status: ariaStatus.status,
-    completeSize: Number(ariaStatus.completedLength),
-    totalSize: Number(ariaStatus.totalLength),
-    downloadSpeed: Number(ariaStatus.downloadSpeed) || 0,
+    ...ariaProgress(ariaStatus),
     fileName: oldTask.pawchiveTempName ? oldTask.fileName : await path.basename(ariaStatus.files[0].path),
     error: ariaStatus.errorMessage,
     dir: ariaStatus.dir,
@@ -757,11 +772,9 @@ async function retryFailedTask(
       ...baseTask,
       gid: newGid,
       downloadUrl: url,
-      status: baseTask.source === 'pawchive' && status?.status === AriaStatus.Complete
+      status: status?.status === AriaStatus.Complete
         ? AriaStatus.Active : status?.status || AriaStatus.Active,
-      completeSize: status ? Number(status.completedLength) : 0,
-      totalSize: status ? Number(status.totalLength) : Infinity,
-      downloadSpeed: status ? Number(status.downloadSpeed) || 0 : 0,
+      ...ariaProgress(status),
       error: status?.errorMessage || '',
       ariaErrorCode:
         status?.errorCode != null ? Number(status.errorCode) : undefined,
@@ -772,7 +785,7 @@ async function retryFailedTask(
       updatedAt: Date.now(),
     };
     useDownloadStore.getState().replaceDownloadTask(gid, updated);
-    if (baseTask.source === 'pawchive' && status?.status === AriaStatus.Complete) {
+    if (status?.status === AriaStatus.Complete) {
       await useDownloadStore.getState().syncDownloadTaskStatus(newGid);
     }
     log().info('Failed task retried', {
@@ -885,9 +898,7 @@ function enqueueNewPawchiveTask(pendingGid: string, task: DownloadTask): void {
         ...current,
         gid: newGid,
         status: status?.status === AriaStatus.Complete ? AriaStatus.Active : status?.status || AriaStatus.Active,
-        completeSize: status ? Number(status.completedLength) : 0,
-        totalSize: status ? Number(status.totalLength) : Infinity,
-        downloadSpeed: status ? Number(status.downloadSpeed) || 0 : 0,
+        ...ariaProgress(status),
         error: status?.errorMessage || '',
         ariaErrorCode:
           status?.errorCode != null ? Number(status.errorCode) : undefined,
@@ -1025,7 +1036,8 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     task.gid = gid;
 
     const status = await aria2.tellStatus(task.gid);
-    task.status = status.status;
+    Object.assign(task, ariaProgress(status));
+    task.status = status.status === AriaStatus.Complete ? AriaStatus.Active : status.status;
     if (status.status === AriaStatus.Error) {
       task.error = status.errorMessage || '未知原因';
       task.ariaErrorCode =
@@ -1035,6 +1047,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     set({
       downloadTasks: get().downloadTasks.concat(task),
     });
+    if (status.status === AriaStatus.Complete) await get().syncDownloadTaskStatus(gid);
     if (task.status === AriaStatus.Error) {
       await handleTaskFailure(
         task,
@@ -1141,7 +1154,9 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       normalTasks.forEach((task, index) => {
         task.gid = gids[index];
         const st = statusMap[task.gid];
-        task.status = st?.status || AriaStatus.Active;
+        Object.assign(task, ariaProgress(st));
+        // 极小文件可能在入队前已完成，先登记为传输中，由轮询补做文件校验与历史记录。
+        task.status = st?.status === AriaStatus.Complete ? AriaStatus.Active : st?.status || AriaStatus.Active;
         if (task.status === AriaStatus.Error) {
           task.error = st?.errorMessage || '未知原因';
           task.ariaErrorCode =
@@ -1360,7 +1375,9 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
         code,
       );
     } else {
-      const newTask = await mergeAriaStatusToDownloadTask(status, task);
+      const newTask = await mergeAriaStatusToDownloadTask(status, task, now);
+      const current = get().downloadTasks.find((item) => item.gid === gid);
+      if (!current || current.updatedAt > now || current.status === AriaStatus.Complete) return;
       const needsPawchiveValidation = task.source === 'pawchive' && newTask.status === AriaStatus.Complete;
       if (!needsPawchiveValidation) updateDownloadTask(newTask, now);
 
@@ -1793,13 +1810,17 @@ const INTERVAL = 500;
 async function scheduleAutoSyncTasks() {
   const snapshot = useDownloadStore.getState();
   const existingGids = new Set(snapshot.downloadTasks.map((t) => t.gid));
-  const ids = snapshot.autoSyncTaskIds.filter(
+  const visible = snapshot.autoSyncTaskIds.filter(
     (id) => !id.startsWith(PENDING_GID_PREFIX) && existingGids.has(id),
   );
-  if (ids.length !== snapshot.autoSyncTaskIds.length) {
+  if (visible.length !== snapshot.autoSyncTaskIds.length) {
     // 清理已删除 / 已替换 GID 的轮询项，避免空转
-    snapshot.setAutoSyncTaskIds(ids);
+    snapshot.setAutoSyncTaskIds(visible);
   }
+  // 队列关闭或切换批次后，底栏仍需所有传输中任务的实时字节数。
+  const ids = [...new Set(visible.concat(snapshot.downloadTasks
+    .filter((t) => !t.isMega && t.status === AriaStatus.Active && !t.gid.startsWith(PENDING_GID_PREFIX))
+    .map((t) => t.gid)))];
   if (ids.length === 0) {
     setTimeout(scheduleAutoSyncTasks, INTERVAL);
     return;
@@ -1822,7 +1843,7 @@ async function scheduleAutoSyncTasks() {
       const missingTasks = store.downloadTasks.filter((t) =>
         missingSet.has(t.gid),
       );
-      store.setAutoSyncTaskIds(ids.filter((id) => !missingSet.has(id)));
+      store.setAutoSyncTaskIds(store.autoSyncTaskIds.filter((id) => !missingSet.has(id)));
       log().warn('清理失效的下载任务 GID', { removed: missing.length });
       for (const t of missingTasks) {
         await handleTaskFailure(
@@ -1853,9 +1874,9 @@ async function scheduleAutoSyncTasks() {
         if (!st) return oldTask;
         // 已进入失败重试队列的任务不要被轮询覆盖重试计划
         if (oldTask.status === AriaStatus.Error) return oldTask;
-        if (oldTask.source === 'pawchive' && oldTask.status === AriaStatus.Complete) return oldTask;
-        if (oldTask.source === 'pawchive' && st.status === AriaStatus.Complete &&
-            oldTask.status !== AriaStatus.Complete) {
+        if (oldTask.status === AriaStatus.Complete) return oldTask;
+        // 轮询先于完成事件到达时，也走同一条校验和历史写入路径。
+        if (st.status === AriaStatus.Complete) {
           await useDownloadStore.getState().syncDownloadTaskStatus(oldTask.gid);
           return useDownloadStore.getState().downloadTasks.find((item) => item.gid === oldTask.gid) ?? oldTask;
         }

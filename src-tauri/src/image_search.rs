@@ -63,21 +63,21 @@ pub fn current_pixiv_arg() -> Option<String> {
 
 /// 把路径通过控制端口转发给已在运行的实例
 pub fn forward_arg(path: &str) {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
     let _ = s.write_all(format!("IMGS\t{path}\n").as_bytes());
   }
 }
 
 /// 把 pixiv 授权回跳 URL 通过控制端口转发给已在运行的实例
 pub fn forward_pixiv_arg(url: &str) {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
     let _ = s.write_all(format!("PIXA\t{url}\n").as_bytes());
   }
 }
 
 /// 请求已运行实例把主窗口显示到前台（二次启动无参数时用，避免开出第二个窗口）
 pub fn forward_show() {
-  if let Ok(mut s) = TcpStream::connect("127.0.0.1:21738") {
+  if let Ok(mut s) = TcpStream::connect("127.0.0.1:6803") {
     let _ = s.write_all(b"SHOW\n");
   }
 }
@@ -137,7 +137,7 @@ fn control_queue_preserves_early_requests() {
 pub fn start_control_listener(retries: u32) -> bool {
   let mut bound: Option<TcpListener> = None;
   for attempt in 0..=retries {
-    match TcpListener::bind("127.0.0.1:21738") {
+    match TcpListener::bind("127.0.0.1:6803") {
       Ok(listener) => {
         bound = Some(listener);
         break;

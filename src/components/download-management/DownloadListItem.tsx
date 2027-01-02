@@ -9,7 +9,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { dialog, fs, path, shell } from '@tauri-apps/api';
-import { App, Avatar, Progress } from 'antd';
+import { App, Avatar } from 'antd';
 import * as R from 'ramda';
 import React from 'react';
 import { DownloadTask } from '../../interfaces/DownloadTask';
@@ -48,6 +48,15 @@ export interface DownloadListItemProps {
 export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
   ({ task: t, itemClientHeight }) => {
     const { message } = App.useApp();
+    const known = Number.isFinite(t.totalSize) && t.totalSize > 0;
+    const completed = Math.max(0, t.completeSize || 0);
+    const percent = t.status === 'complete' ? 100 : known
+      ? Math.min(100, Math.floor(1000 * completed / t.totalSize) / 10)
+      : undefined;
+    const progressText = percent !== undefined ? percent + '%'
+      : t.status === 'waiting' ? '排队中'
+      : t.status !== 'active' ? '—'
+      : completed === 0 ? '等待响应' : '总量未知';
     const { removeDownloadTask, pauseDownloadTask, unpauseDownloadTask, redownloadTask, stopAutoRetryTask } =
       useDownloadStore((s) => ({
         removeDownloadTask: s.removeDownloadTask,
@@ -286,25 +295,34 @@ export const DownloadListItem: React.FC<DownloadListItemProps> = React.memo(
               }
             />
           </div>
-          <div className="mt-0">
-            <Progress
-              percent={
-                t.totalSize && t.totalSize !== Infinity
-                  ? Math.round((t.completeSize / t.totalSize) * 100)
-                  : t.status === 'complete'
-                    ? 100
-                    : 0
-              }
-              className="mb-0 mr-0"
-            />
+          <div className="mt-1 flex h-4 items-center gap-2">
+            <div
+              role="progressbar"
+              aria-label={t.fileName + ' 下载进度'}
+              aria-valuenow={percent}
+              aria-valuetext={progressText}
+              className="h-2 flex-1 overflow-hidden rounded-full bg-app-surface-3"
+            >
+              {percent !== undefined ? (
+                <div
+                  className={t.status === 'complete' ? 'h-full bg-ant-color-success' : 'h-full bg-ant-color-primary'}
+                  style={{ width: percent + '%' }}
+                />
+              ) : t.status === 'active' && (
+                <div className="download-indeterminate h-full w-1/3 rounded-full bg-ant-color-primary" />
+              )}
+            </div>
+            <span className="w-14 text-right text-xs tabular-nums text-app-text-3">
+              {progressText}
+            </span>
           </div>
           <div className="text-xs text-app-text-4 mt-0.5 flex items-center gap-2">
             {t.downloadSpeed ? (
               <span className="text-ant-color-primary font-medium">{formatSpeed(t.downloadSpeed)}</span>
             ) : null}
             <span>
-              {formatSize(t.completeSize)}
-              {t.totalSize && t.totalSize !== Infinity ? ` / ${formatSize(t.totalSize)}` : ''}
+              {formatSize(completed) || '0 B'}
+              {known ? ` / ${formatSize(t.totalSize)}` : ''}
             </span>
           </div>
           <div>

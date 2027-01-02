@@ -49,6 +49,7 @@ import {
   setHpoiMatch,
   upsertMetaImageCount,
 } from '../services/moeyo';
+import { useAgentProductArticle } from '../hooks/useAgentProductArticle';
 import { HpoiMatchPanel } from '../components/figmemo/HpoiMatchPanel';
 import { getHpoiPostIndex } from '../services/figmemo';
 import { HpoiMatch } from '../services/hpoi';
@@ -227,6 +228,7 @@ export const MoeyoPage: React.FC = () => {
     { path: string; name: string }[]
   >([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  useAgentProductArticle('moeyo', selected, detailLoading, detail?.contentHtml, parseMoeyoProduct);
   const [saving, setSaving] = useState(false);
   // 正文图片右键菜单（自定义定位）
   const [bodyImgMenu, setBodyImgMenu] = useState<{

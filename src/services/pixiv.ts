@@ -38,6 +38,8 @@ export interface PixivUser {
 export type PixivWorkType = 'illust' | 'manga' | 'ugoira';
 
 export interface PixivWork {
+  views?: number;
+  bookmarks?: number;
   id: string;
   title: string;
   /** 投稿时间（ISO） */
@@ -113,6 +115,8 @@ function normalizeWork(raw: any): PixivWork {
       ? new Date(raw.create_date.replace(' ', 'T')).toISOString()
       : new Date().toISOString(),
     pageCount: Number(raw?.page_count ?? 1),
+    views: raw?.total_view,
+    bookmarks: raw?.total_bookmarks,
     type: workTypeOf(raw),
     thumbUrl: thumb,
     userId: String(user?.id ?? raw?.user_id ?? ''),

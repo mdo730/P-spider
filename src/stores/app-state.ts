@@ -53,6 +53,7 @@ export const useAppStateStore = create(
     {
       name: 'app-state',
       storage: createTauriFileStorage(),
+      skipHydration: true,
       version: 1,
     },
   ),

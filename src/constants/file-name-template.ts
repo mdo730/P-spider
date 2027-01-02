@@ -18,6 +18,9 @@ export const EXAMPLE_POST: Required<PlatformPost> = {
   id: '1145141919810',
   source: 'twitter',
   creator: EXAMPLE_USER,
+  views: 100,
+  likes: 10,
+  bookmarks: 2,
   publishedAt: dayjs(1705756536000),
   text: '这里是推文内容,这里是推文内容，这里是推文内容，这里是推文内容，这里是推文内容，这里是推文内容。',
   medias: [

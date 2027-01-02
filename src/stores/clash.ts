@@ -18,6 +18,7 @@ interface ClashStatus {
   subscription?: SubscriptionInfo | null;
   /** 本机没有 IPv6 时，自动过滤掉的 IPv6-only 节点数 */
   filtered_v6?: number;
+  warning?: string | null;
 }
 
 interface CoreStatus {
@@ -54,7 +55,9 @@ interface ClashStore {
   traffic: SubscriptionInfo | null;
   checkCore: () => Promise<void>;
   installCore: () => Promise<void>;
-  start: (subUrl: string, port: number) => Promise<number>;
+  notice: string;
+  syncStatus: () => Promise<void>;
+  start: (subUrl: string, port: number, startup?: boolean) => Promise<number>;
   stop: () => Promise<void>;
   apply: () => Promise<void>;
   listProxies: () => Promise<void>;
@@ -105,18 +108,40 @@ export const useClashStore = create<ClashStore>((set, get) => ({
       set({ installing: false });
     }
   },
-  async start(subUrl, port) {
-    const status = await invoke<ClashStatus>('clash_start', {
-      subscriptionUrl: subUrl,
-      mixedPort: port,
-      proxyUrl: fetchProxy() || null,
-    });
+  notice: '',
+  async syncStatus() {
+    const state = get();
+    const status = await invoke<ClashStatus>('clash_status').catch(() => null);
+    if (!status || state.running !== get().running) return;
+    if (status.running) {
+      set({ running: true, mixedPort: status.mixed_port });
+    } else if (state.running) {
+      set({ running: false, nodes: [], now: '', traffic: null, delays: {}, notice: '内核已停止' });
+    }
+  },
+  async start(subUrl, port, startup = false) {
+    let status: ClashStatus;
+    try {
+      status = await invoke<ClashStatus>('clash_start', {
+        subscriptionUrl: subUrl,
+        mixedPort: port,
+        proxyUrl: fetchProxy() || null,
+        startup,
+      });
+      if (!status.running) throw new Error('内核未就绪');
+    } catch (err) {
+      await get().syncStatus();
+      const notice = typeof err === 'string' ? err : '内核未就绪';
+      set({ notice });
+      throw new Error(notice);
+    }
     const s = useSettingsStore.getState();
     await s.updateOne('proxy', 'enable', true);
     await s.updateOne('proxy', 'useSystem', false);
     await s.updateOne('proxy', 'url', `http://127.0.0.1:${status.mixed_port}`);
     set({
       running: true,
+      notice: status.warning || '',
       mixedPort: status.mixed_port,
       traffic: status.subscription ?? null,
       delays: {},
@@ -126,7 +151,7 @@ export const useClashStore = create<ClashStore>((set, get) => ({
   },
   async stop() {
     await invoke('clash_stop');
-    set({ running: false, nodes: [], delays: {}, now: '' });
+    set({ running: false, nodes: [], delays: {}, now: '', traffic: null, notice: '' });
   },
   async apply() {
     await get().checkCore();
@@ -134,7 +159,7 @@ export const useClashStore = create<ClashStore>((set, get) => ({
     const bp = useSettingsStore.getState().builtinProxy;
     if (bp?.enable && bp.subscriptionUrl) {
       try {
-        await get().start(bp.subscriptionUrl, bp.port || 7899);
+        await get().start(bp.subscriptionUrl, bp.port || 7899, true);
       } catch (err) {
         log.error('启动内置代理失败', err);
       }

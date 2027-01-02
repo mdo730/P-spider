@@ -49,6 +49,9 @@ export function toPlatformPost(post: TwitterPost): PlatformPost {
   return {
     id: post.id,
     creator: toPlatformCreator(post.user),
+    views: post.views,
+    likes: post.favoriteCount,
+    bookmarks: post.bookmarkCount,
     publishedAt: post.createdAt,
     text: post.fullText,
     medias: post.medias?.map(toPlatformMedia),

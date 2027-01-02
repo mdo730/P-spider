@@ -1,3 +1,8 @@
+import { handleMemory } from './agent-memory';
+import type { MemoryArgs } from './agent-memory';
+import { activityStats, rankTimeline } from './agent-activity';
+import type { Period, Metric } from './agent-activity';
+import { FOOTER_PAGES } from '../constants/navigation';
 import { ROUTES } from '../constants/routes';
 import { useDownloadStore } from '../stores/download';
 import { useFigmemoStore } from '../stores/figmemo';
@@ -17,6 +22,7 @@ import {
   readProxySnapshot,
 } from './agent-snapshot';
 import type { SnapshotTarget } from './agent-snapshot';
+import { articleProduct, companyProducts } from './agent-hpoi';
 import { getAgentFigmemoTarget } from './agent-figmemo';
 import { agentLibraryPermission, handleAgentLibrary } from './agent-library';
 import { handleLibraryFileDuplicates } from './agent-library-file-duplicates';
@@ -40,11 +46,13 @@ const visibleRoutes = () => {
     moeyo: useMoeyoStore.getState().featureEnabled,
   };
   return ROUTES.filter(
-    (route) => !hidden.includes(route.id) && enabled[route.id] !== false,
+    (route) => FOOTER_PAGES.includes(route.id) || (!hidden.includes(route.id) && enabled[route.id] !== false),
   );
 };
 
-interface ActionArgs extends FileDuplicateArgs {
+interface ActionArgs extends FileDuplicateArgs, MemoryArgs {
+  period?: Period;
+  metric?: Metric;
   probe?: boolean;
   id?: string;
   page?: string;
@@ -53,6 +61,7 @@ interface ActionArgs extends FileDuplicateArgs {
   limit?: number;
   postId?: string;
   itemId?: number;
+  companyId?: number;
   expectedItemId?: number | null;
 }
 
@@ -272,6 +281,14 @@ export async function handleLiveAction(
   if (!context.active())
     return { status: 'denied', message: '实时访问已关闭。' };
   switch (method) {
+    case 'remember_note':
+    case 'search_memories':
+    case 'forget_memory':
+      return handleMemory(method, args, context);
+    case 'get_activity_stats':
+      return done(await activityStats(args.period));
+    case 'rank_timeline_posts':
+      return done(await rankTimeline(args));
     case 'get_live_context': {
       const route = useRouteStore.getState().route;
       const agent = useSettingsStore.getState().agentSnapshot;
@@ -348,6 +365,14 @@ export async function handleLiveAction(
           error: liveActionError(error),
         });
       }
+    case 'get_hpoi_product':
+    case 'open_hpoi':
+      return articleProduct(args, method === 'open_hpoi', context, () =>
+        visibleRoutes().some((route) => route.id === 'intel'),
+      );
+    case 'list_hpoi_company_products':
+      if (!args.companyId) return { status: 'failed', message: '缺少制作厂商 ID。' };
+      return companyProducts(args.companyId, args.limit ?? 6, context);
     case 'search_hpoi': {
       if (!args.query?.trim())
         return { status: 'failed', message: '请输入 HPOI 搜索关键词。' };

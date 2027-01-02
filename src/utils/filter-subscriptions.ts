@@ -29,7 +29,7 @@ export interface SubscriptionFilter {
   /** 接收方式；省略 / null 表示全部。 */
   receiveMode?: SubscriptionReceiveMode | null;
   /** 状态筛选；省略 / null 表示全部。 */
-  status?: SubscriptionStatus | null;
+  status?: SubscriptionStatus | 'alerts' | null;
   /** 关键词；忽略首尾空白与大小写，空串表示不限制。 */
   keyword?: string | null;
 }
@@ -57,6 +57,11 @@ export function effectiveSubscriptionStatus(
   sub: Pick<FilterableSubscription, 'enabled' | 'status'>,
 ): SubscriptionStatus {
   return sub.enabled === false ? 'paused' : sub.status;
+}
+
+export function hasSubscriptionAlert(sub: FilterableSubscription): boolean {
+  return effectiveSubscriptionStatus(sub) === 'error' &&
+    sub.ignoredError !== (sub.errorMessage ?? '');
 }
 
 function normalizeSearchText(value: string | null | undefined): string {
@@ -98,6 +103,7 @@ export function matchesSubscriptionFilter(
   ) {
     return false;
   }
+  if (filter.status === 'alerts') return hasSubscriptionAlert(sub);
   if (filter.status && effectiveSubscriptionStatus(sub) !== filter.status) {
     return false;
   }

@@ -64,7 +64,7 @@ export const UserGuide: React.FC<{ routes: Route[]; pageId?: string }> = ({
           setQuery('');
           setOpen(true);
         }}
-        className="fixed top-4 right-4 z-[900] flex h-9 w-9 items-center justify-center rounded-full border-[1px] border-app-border-2 bg-app-surface text-app-text-4 shadow-sm transition-colors hover:border-ant-color-primary hover:text-ant-color-primary"
+        className="pspider-guide-button fixed top-4 right-4 z-[900] flex h-9 w-9 items-center justify-center rounded-full border-[1px] border-app-border-2 bg-app-surface text-app-text-4 shadow-sm transition-colors hover:border-ant-color-primary hover:text-ant-color-primary"
       >
         <QuestionOutlined />
       </button>

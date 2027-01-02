@@ -3,7 +3,7 @@ import { nanoid } from 'nanoid';
 import { useSettingsStore } from '../stores/settings';
 import { copyTextToClipboard } from '../utils/clipboard';
 
-export const agentClients = ['Codex', 'OpenCode', 'DSH'] as const;
+export const agentClients = ['Codex', 'DSH'] as const;
 export type AgentClient = (typeof agentClients)[number];
 
 async function installScript(
@@ -41,17 +41,6 @@ export function formatAgentSetup(
       '```',
       '用 codex mcp get p-spider 或客户端 MCP 列表核对配置。更新 P-Spider 后，先打开新版 P-Spider。如果当前 Codex 会话仍显示旧工具，重新连接 MCP，或重启 Codex 后新开会话。',
     ].join('\n'),
-    OpenCode: [
-      '按已安装的 OpenCode 版本添加本机 MCP。若支持 opencode mcp add，可用它将 Node.js 命令及以下两项参数保存到用户配置。也可以将条目合并进现有配置：新版本使用 mcp.servers，旧版本使用 mcp。',
-      '```json',
-      JSON.stringify(
-        { 'p-spider': { type: 'local', command: ['node', entry, directory] } },
-        null,
-        2,
-      ),
-      '```',
-      '用 opencode mcp list 或客户端 MCP 列表核对，提示我何时需要重新加载 OpenCode。',
-    ].join('\n'),
     DSH: [
       '按当前 DeepSeek Harness 的本机配置方式添加这个 stdio 服务。若当前版本通过 Cordis 启动，合并到我正在使用的本机 DSH 配置层，例如该 profile 的 cordis.patch.yml。只新增或更新 p-spider 这一项。',
       '```yaml',
@@ -73,7 +62,7 @@ export function formatAgentSetup(
     '请直接完成配置和核对。先检查本机可用的 Node.js，可用时优先使用其绝对路径。这个服务需要 Node.js 20 或更新版本。如果你没有本机配置权限，或者找不到可用的 Node.js，请告诉我具体缺什么。',
     clientSetup[client],
     '上面的两个参数依次是 MCP 脚本绝对路径和 P-Spider 收件目录。把它们作为独立的参数值传递，确保中文或空格路径能正常使用。',
-    '若当前会话已经加载了工具，请调用 get_mcp_runtime_info 查看客户端实际加载的 MCP 版本和工具列表，再调用 get_app_guide 查看说明书。此版应显示 MCP 1.5.0 或更新版本。实时读取和操作由 P-Spider 的「设置 → 常规 → 智能体」控制，请保留现有权限。',
+    '若当前会话已经加载了工具，请调用 get_mcp_runtime_info 查看客户端实际加载的 MCP 版本和工具列表，再调用 get_app_guide 查看说明书。此版应显示 MCP 1.7.0 或更新版本。实时读取和操作由 P-Spider 的「设置 → 常规 → 智能体」控制，请保留现有权限。',
   ].join('\n\n');
 }
 

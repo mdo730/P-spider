@@ -1,6 +1,7 @@
 export const EXPLORATION_PAGES = ['home', 'archiver', 'pixiv'];
 export const NEWS_PAGES = ['figmemo', 'moeyo', 'intel'];
-export const MORE_PAGES = ['settings', 'launcher', 'statistics', 'about'];
+export const MORE_PAGES = ['launcher', 'statistics'];
+export const FOOTER_PAGES = ['settings', 'about'];
 
 export function getSiteGroup(pageId: string | undefined) {
   if (!pageId) return undefined;
@@ -10,6 +11,8 @@ export function getSiteGroup(pageId: string | undefined) {
 }
 
 export const navigationSiteName: Record<string, string> = {
+  timeline: '动态',
+  subscription: '订阅管理',
   home: 'X',
   intel: 'HPOI',
 };

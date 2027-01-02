@@ -13,8 +13,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent } from '@tauri-apps/api/window';
-import { AgentSnapshotButton } from './components/AgentSnapshotButton';
-import { AgentImageDialog } from './components/AgentImageDialog';
+import { AssistantDock } from './assistant/AssistantDock';
 import type { SnapshotTarget } from './services/agent-snapshot';
 import { SideBar } from './components/SideBar';
 import { SiteNavigation } from './components/SiteNavigation';
@@ -175,14 +174,8 @@ const AppInternal: React.FC = () => {
 
       <DownloadStatusBar />
       <UserGuide routes={routes} pageId={currentRoute?.id} />
-      {displayedRoute && (
-        <AgentSnapshotButton
-          page={{ id: displayedRoute.id, name: displayedRoute.name }}
-          target={snapshotTarget}
-        />
-      )}
+      <AssistantDock />
       <Wd14TagDialog />
-      <AgentImageDialog />
 
       <Modal
         title="关闭 P-Spider？"

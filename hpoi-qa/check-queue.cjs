@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 async function run() {
   const browser = await chromium.launch({
-    channel: 'chrome',
+    channel: process.env.PSPIDER_TEST_BROWSER || 'chrome',
     headless: true,
     chromiumSandbox: true,
   });
@@ -30,12 +30,32 @@ async function run() {
         const method = msg?.cmd;
         window.calls.push([request.cmd, request.__tauriModule, method, msg?.path ?? request.name]);
         const done = window['_' + request.callback];
+        if (request.cmd === 'file_size' && window.qaSize) return done(window.qaSize);
+        if (request.cmd === 'hist_append') {
+          window.historyWrites = (window.historyWrites || 0) + 1;
+          return done();
+        }
         if (request.cmd === 'write_site_json') return done();
         if (request.__tauriModule === 'Path')
           return done(
             method === 'basename' ? msg.path : method === 'join' ? msg.paths.join('/') : 'C:/synthetic-only',
           );
         if (request.__tauriModule === 'Fs') {
+          if (method === 'renameFile' && window.profile) {
+            const oldName = msg.oldPath.split('/').pop();
+            if (oldName in profile) {
+              profile[msg.newPath.split('/').pop()] = profile[oldName];
+              delete profile[oldName];
+            }
+            return done();
+          }
+          const file = msg.path?.split('/').pop();
+          if (file && window.profile && /^(settings|app-state|subscriptions)\.json(\.tmp)?$/.test(file)) {
+            if (method === 'exists') return done(file in profile);
+            if (method === 'readTextFile') return done(JSON.stringify(profile[file]));
+            if (method === 'writeFile') profile[file] = JSON.parse(new TextDecoder().decode(new Uint8Array(msg.contents)));
+            return done();
+          }
           if (msg.path?.includes('failed-downloads.json')) {
             if (method === 'writeFile') window.saved = new TextDecoder().decode(new Uint8Array(msg.contents));
             if (method === 'exists') return done(!!window.saved);
@@ -62,6 +82,16 @@ async function run() {
         );
       };
     });
+    if (process.argv.includes('--upgrade')) {
+      await require('./check-upgrade.cjs')(page);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (process.argv.includes('--aria')) {
+      await require('./check-transfer.cjs')(page);
+      assert.deepEqual(errors, []);
+      return;
+    }
     await page.goto('https://queue.test/#download-management');
     const click = (name) => page.getByRole('button', { name, exact: true }).click();
     const tab = (name) => page.getByRole('tab', { name }).click();
@@ -82,6 +112,23 @@ async function run() {
       });
     await choose('111111');
     await page.getByText('a1.jpg').waitFor();
+    const row = page.locator('[data-agent-snapshot-id=a1]');
+    await page.evaluate(() => {
+      const t = qa.tasks().find((t) => t.gid === 'a1');
+      window.progressNode = document.querySelector('[data-agent-snapshot-id=a1] [role=progressbar]');
+      qa.state().updateDownloadTask({ ...t, completeSize: 0, totalSize: 0, updatedAt: Date.now() + 5000 });
+    });
+    await row.getByText('等待响应', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      const t = qa.tasks().find((t) => t.gid === 'a1');
+      // 第一个模拟快照为阻止后台轮询覆盖而设置了未来时间，按同一时钟提交下一帧。
+      qa.state().updateDownloadTask({ ...t, completeSize: 5, totalSize: Infinity, updatedAt: Date.now() + 1000 }, t.updatedAt);
+    });
+    await row.getByText('总量未知', { exact: true }).waitFor();
+    await row.locator('.download-indeterminate').waitFor();
+    assert.equal(await row.locator('[role=progressbar]').getAttribute('aria-valuenow'), null);
+    await row.getByText('5%', { exact: true }).waitFor();
+    assert(await page.evaluate(() => progressNode.isConnected));
     assert.equal(await page.getByText('b1.jpg').count(), 0);
     await page.locator('.ant-select-dropdown:visible').waitFor({ state: 'hidden' });
     await page.evaluate(() => {
@@ -179,9 +226,10 @@ async function run() {
       await qa.state().batchCreateDownloadTask([params('x3')], batch);
       await qa.state().batchCreateDownloadTask([params('y1')]);
       const groups = Array.from(qa.groupDownloads(qa.tasks()).values(), (group) => group.length);
-      return groups;
+      await qa.state().createDownloadTask(params('single'));
+      return [groups, qa.tasks().map((t) => [t.completeSize, t.totalSize, t.downloadSpeed])];
     });
-    assert.deepEqual(created, [3, 1]);
+    assert.deepEqual(created, [[3, 1], Array(5).fill([5, 100, 35])]);
     const paused = await page.evaluate(async () => {
       const rows = Array.from({ length: 1000 }, (_, i) =>
         qa.make('pause-test', 'pending-' + i, 'waiting', { source: 'pawchive' }),

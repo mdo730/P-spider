@@ -873,7 +873,9 @@ async function hpoiQueryV2(
   if (data && data.success === false) {
     throw new Error(data.msg || 'hpoi 接口返回错误');
   }
-  return (data?.data?.list || []) as any[];
+  if (!Array.isArray(data?.data?.list))
+    throw new Error('HPOI 商品列表格式异常。');
+  return data.data.list;
 }
 
 /** 统一封面 URL：query-v2 给相对路径，抓页给完整 URL */
@@ -909,14 +911,19 @@ export interface HpoiProductCard {
 }
 
 /** 厂商筛选 id：来自厂商页 `hobby/all?company=<id>`（与 URL id 不同），失败回退 URL id */
-export async function resolveCompanyFilterId(urlId: number): Promise<number> {
+export async function resolveCompanyFilterId(
+  urlId: number,
+  options: { strict?: boolean } = {},
+): Promise<number> {
   try {
     const html = await hpoiPage(`company/${urlId}`);
     const m = html.match(/hobby\/all\?[^"']*?company=(\d+)/);
-    if (m) return Number(m[1]);
-  } catch {
-    // 回退
+    const id = Number(m?.[1]);
+    if (Number.isSafeInteger(id) && id > 0) return id;
+  } catch (error) {
+    if (options.strict) throw error;
   }
+  if (options.strict) throw new Error('无法核实 HPOI 厂商筛选 ID。');
   return urlId;
 }
 

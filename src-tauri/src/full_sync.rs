@@ -25,7 +25,7 @@ pub(crate) fn recover_interrupted_import() -> Result<(), String> {
 
 fn app_dir() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("p-spider-navigation-test")
+    PathBuf::from(base).join("p-spider")
 }
 
 /// 导出/导入白名单。app-state.json 故意不含：Cookie 只留本机。
@@ -1171,7 +1171,7 @@ mod tests {
     fn export_import_roundtrip() {
         let root = std::env::temp_dir().join(format!("psync-test-{}", now_ms()));
         let appdata = root.join("appdata");
-        let app = appdata.join("p-spider-navigation-test");
+        let app = appdata.join("p-spider");
         fs::create_dir_all(&app).unwrap();
 
         fs::write(

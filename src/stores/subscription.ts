@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import MediaType from '../enums/MediaType';
 import { RetweetMode, Subscription } from '../interfaces/Subscription';
-import { TwitterPost } from '../interfaces/TwitterPost';
+import type { TwitterPost } from '../interfaces/TwitterPost';
 import { TwitterUser } from '../interfaces/TwitterUser';
 import {
   TwitterRetweet,
@@ -37,11 +37,12 @@ import {
   useDownloadStore,
 } from './download';
 import { createTauriFileStorage } from './persist/tauri-file-storage';
-import { mapLimit } from '../utils/library/scan';
+import { hasSubscriptionAlert } from '../utils/filter-subscriptions';
 import { delay } from '../utils';
 import { isSpectatorOn } from '../utils/spectator';
 import {
   FeedSource,
+  cachedTwitterPhotosSince,
   platformPostToFeedItem,
   writeFeedItems,
 } from '../services/feed';
@@ -63,7 +64,7 @@ import { newDownloadBatch } from '../utils/download-batches';
 const SOURCE_THROTTLE: Record<string, { limit: number; gapMs: number }> = {
   // X：串行 + 间隔（X 对 UserByScreenName 限流极严，并发极易触发风控返回 HTML/空）
   twitter: { limit: 1, gapMs: 700 },
-  // 归档站直连：并发 2、间隔 600ms
+  // 归档站直连：串行、间隔 1200ms
   pawchive: { limit: 1, gapMs: 1200 },
   // pixiv：并发 2、间隔 1000ms（官方限速较严）
   pixiv: { limit: 2, gapMs: 1000 },
@@ -71,67 +72,94 @@ const SOURCE_THROTTLE: Record<string, { limit: number; gapMs: number }> = {
 const DEFAULT_THROTTLE = { limit: 2, gapMs: 400 };
 /** 订阅出错后的重试间隔（ms）：比正常间隔短，但远大于调度 tick，避免每秒死循环 */
 const ERROR_RETRY_MS = 5 * 60 * 1000;
-/** 全局闸门：避免定时调度与手动「一键刷新」叠加成双倍并发 */
-let checking = false;
-/**
- * X 限流冷却截止时间（epoch ms）。X 的 429 会带 `x-rate-limit-reset`，
- * 冷却期内直接跳过请求，避免整轮订阅反复撞墙、把配额越耗越久。
- */
 let rateLimitedUntil = 0;
 
-async function checkSubscriptionsThrottled(
-  subs: Subscription[],
-): Promise<void> {
-  if (checking) return;
-  checking = true;
-  const initProg: SubscriptionCheckProgress = {
-    running: true,
-    total: subs.length,
-    done: 0,
-    current: '',
-    newCount: 0,
-  };
-  const setProg = (patch: Partial<SubscriptionCheckProgress>) =>
-    useSubscriptionStore.setState((st) => ({
-      checkProgress: { ...(st.checkProgress || initProg), ...patch },
-    }));
-  setProg(initProg);
-  try {
-    // 按平台分组，各站点并行、各自限流
-    const groups = new Map<string, Subscription[]>();
-    for (const s of subs) {
-      const key = s.source || 'twitter';
-      const arr = groups.get(key);
-      if (arr) arr.push(s);
-      else groups.set(key, [s]);
+export interface CheckSummary {
+  success: number;
+  failed: number;
+  skipped: number;
+  cooldown: number;
+}
+interface CheckResult {
+  downloaded: number;
+  outcome: keyof CheckSummary;
+}
+
+export function checkSummaryText(result: CheckSummary) {
+  return [
+    '订阅检查成功 ' + result.success,
+    result.failed && '失败 ' + result.failed,
+    result.skipped && '跳过 ' + result.skipped,
+    result.cooldown && '限流冷却 ' + result.cooldown,
+  ].filter(Boolean).join(' · ');
+}
+
+// 进度独立于 persist，避免每次更新进度都重写整份订阅文件。
+export const useSubscriptionProgress = create<SubscriptionCheckProgress | null>(() => null);
+
+function createRound() {
+  const jobs = new Map<string, Promise<void>>();
+  const active = new Map<string, string>();
+  const summary: CheckSummary = { success: 0, failed: 0, skipped: 0, cooldown: 0 };
+  let finish!: (result: CheckSummary) => void;
+  const finished = new Promise<CheckSummary>((resolve) => { finish = resolve; });
+  let done = 0;
+  let newCount = 0;
+  const publish = () => useSubscriptionProgress.setState({
+    total: jobs.size, done, newCount, current: active.values().next().value || '',
+  }, true);
+
+  async function run(sub: Subscription) {
+    active.set(sub.id, sub.displayName || sub.username || sub.id);
+    publish();
+    try {
+      const result = await checkSubscription(sub);
+      summary[result.outcome]++;
+      newCount += result.downloaded;
+    } catch (err) {
+      summary.failed++;
+      useSubscriptionStore.getState().updateSubscription(
+        sub.id, failedCheck(getErrorMessage(err) || '未知原因', Date.now()),
+      );
+      log().error('Subscription check failed', { id: sub.id, err: errorInfo(err) });
+    } finally {
+      active.delete(sub.id);
+      done++;
+      if (done === jobs.size) {
+        round = undefined;
+        useSubscriptionProgress.setState(null, true);
+        finish(summary);
+      } else {
+        publish();
+      }
     }
-    let done = 0;
-    let newCount = 0;
-    await Promise.all(
-      [...groups.entries()].map(([source, list]) => {
-        const cfg = SOURCE_THROTTLE[source] ?? DEFAULT_THROTTLE;
-        return mapLimit(list, cfg.limit, async (sub) => {
-          setProg({ current: sub.displayName || sub.username || sub.id });
-          try {
-            const r = await checkSubscription(sub);
-            newCount += r?.downloaded || 0;
-          } catch (err) {
-            log().error('Subscription check failed', {
-              id: sub.id,
-              source,
-              err: errorInfo(err),
-            });
-          }
-          done += 1;
-          setProg({ done, newCount });
-          await delay(cfg.gapMs);
-        });
-      }),
-    );
-  } finally {
-    checking = false;
-    useSubscriptionStore.setState({ checkProgress: null });
   }
+
+  function add(subs: Subscription[]) {
+    for (const sub of subs) {
+      if (jobs.has(sub.id)) continue;
+      const source = sub.source || 'twitter';
+      const cfg = SOURCE_THROTTLE[source] ?? DEFAULT_THROTTLE;
+      const lanes = siteQueues.get(source) ?? Array<Promise<void>>(cfg.limit).fill(Promise.resolve());
+      const task = lanes.shift()!.then(() => run(sub));
+      jobs.set(sub.id, task);
+      lanes.push(task.then(async () => {
+        if (source !== 'twitter' || Date.now() >= rateLimitedUntil) await delay(cfg.gapMs);
+      }));
+      siteQueues.set(source, lanes);
+    }
+    publish();
+  }
+  return { jobs, add, finished };
+}
+
+// 定时、手动、导入与新增共用每站的并发槽。同一轮只检查一次，后来加入的作者也计入总数。
+const siteQueues = new Map<string, Promise<void>[]>();
+let round: ReturnType<typeof createRound> | undefined;
+function enqueueChecks(subs: Subscription[]) {
+  const current = round ??= createRound();
+  current.add(subs);
+  return current;
 }
 
 let _log: ICategoriedLogger;
@@ -166,7 +194,6 @@ export function retweetModeOf(
 }
 
 export interface SubscriptionCheckProgress {
-  running: boolean;
   total: number;
   done: number;
   current: string;
@@ -175,8 +202,6 @@ export interface SubscriptionCheckProgress {
 
 export interface SubscriptionStore {
   subscriptions: Subscription[];
-  /** 检查进度（时间流刷新时展示：x/y · 当前订阅 · 新增数）；空闲为 null */
-  checkProgress: SubscriptionCheckProgress | null;
   /** 新增订阅；若同平台+同用户名已存在则改为**更新**其选项（返回 updated） */
   addSubscription: (
     params: CreateSubscriptionParams,
@@ -184,8 +209,9 @@ export interface SubscriptionStore {
   removeSubscription: (id: string) => void;
   updateSubscription: (id: string, patch: Partial<Subscription>) => void;
   setEnabled: (id: string, enabled: boolean) => void;
+  ignoreAllAlerts: () => void;
   checkNow: (id: string) => Promise<void>;
-  checkAll: () => Promise<void>;
+  checkAll: () => Promise<CheckSummary>;
   exportSubscriptions: () => string;
   importSubscriptions: (json: string) => { added: number; skipped: number };
 }
@@ -194,7 +220,6 @@ export const useSubscriptionStore = create(
   persist<SubscriptionStore, [], [], { subscriptions: Subscription[] }>(
     (set, get) => ({
       subscriptions: [],
-      checkProgress: null,
       addSubscription: async ({
         username,
         intervalMin,
@@ -249,15 +274,7 @@ export const useSubscriptionStore = create(
           subscriptions: R.append(sub, get().subscriptions),
         });
         log().info('Subscription added', sub);
-        // 立即返回，首次基线检查放到后台异步执行，不阻塞 UI
-        setTimeout(() => {
-          checkSubscription(sub).catch((err) => {
-            log().error('Initial subscription check failed', {
-              id,
-              err: errorInfo(err),
-            });
-          });
-        }, 0);
+        enqueueChecks([sub]);
         return 'created';
       },
       removeSubscription: (id) => {
@@ -269,26 +286,35 @@ export const useSubscriptionStore = create(
       },
       updateSubscription: (id, patch) => {
         set({
-          subscriptions: R.map((s: Subscription) =>
-            s.id === id ? { ...s, ...patch } : s,
-          )(get().subscriptions),
+          subscriptions: get().subscriptions.map((sub) => {
+            if (sub.id !== id) return sub;
+            const next = { ...sub, ...patch };
+            if (next.status === 'idle' || hasSubscriptionAlert(next)) delete next.ignoredError;
+            return next;
+          }),
         });
       },
       setEnabled: (id, enabled) => {
         get().updateSubscription(id, { enabled });
+      },
+      ignoreAllAlerts: () => {
+        set({
+          subscriptions: get().subscriptions.map((sub) =>
+            hasSubscriptionAlert(sub) ? { ...sub, ignoredError: sub.errorMessage ?? '' } : sub,
+          ),
+        });
       },
       checkNow: async (id) => {
         const sub = R.find((s: Subscription) => s.id === id)(
           get().subscriptions,
         );
         if (!sub) return;
-        await checkSubscription(sub);
+        await enqueueChecks([sub]).jobs.get(id);
       },
       checkAll: async () => {
         const subs = get().subscriptions;
-        // 一键刷新：限流检查所有订阅（含卡在 running 的），
-        // 避免因请求挂起卡住的订阅被永久跳过而无法恢复
-        await checkSubscriptionsThrottled(subs);
+        if (!subs.length) return { success: 0, failed: 0, skipped: 0, cooldown: 0 };
+        return enqueueChecks(subs).finished;
       },
       exportSubscriptions: () => {
         const subs = get().subscriptions;
@@ -386,17 +412,7 @@ export const useSubscriptionStore = create(
           set({
             subscriptions: get().subscriptions.concat(newSubs),
           });
-          // 新导入的订阅后台建立基线
-          newSubs.forEach((sub) => {
-            setTimeout(() => {
-              checkSubscription(sub).catch((err) => {
-                log().error('Imported subscription check failed', {
-                  id: sub.id,
-                  err: errorInfo(err),
-                });
-              });
-            }, 0);
-          });
+          enqueueChecks(newSubs);
         }
 
         return { added, skipped };
@@ -406,16 +422,23 @@ export const useSubscriptionStore = create(
       name: 'subscriptions',
       version: 7,
       storage: createTauriFileStorage(),
-      // 只把订阅本体写盘。checkProgress 是临时进度状态，若把它也持久化，
-      // 启动时调度器一旦早于异步水合 setState，就会连带把「尚未读到订阅」的空
-      // subscriptions 覆盖到文件（曾导致每次重启/装新版后丢订阅）。
       partialize: (state) => ({ subscriptions: state.subscriptions }),
-      // 等水合完成再启动调度循环，避免首次写盘早于读取 subscriptions.json。
-      onRehydrateStorage: () => () => {
-        scheduleSubscriptions();
+      // 同版本也会留下已中断的 running 及旧版写入的本地冷却，均不算站点异常。
+      merge: (saved, current) => {
+        const { subscriptions } = (saved ?? current) as Pick<SubscriptionStore, 'subscriptions'>;
+        return {
+          ...current,
+          subscriptions: subscriptions.map((sub) => {
+            const skipped = sub.source === 'twitter' && sub.status === 'error' &&
+              /^X 限流中，约 \d+ 分钟后重试$/.test(sub.errorMessage ?? '');
+            if (!skipped && sub.status !== 'running') return sub;
+            return { ...sub, status: 'idle' as const, errorMessage: undefined, lastCheckedAt: undefined };
+          }),
+        };
       },
+      skipHydration: true,
       migrate(state: any) {
-        state.subscriptions = (state.subscriptions || []).map((s: any) => {
+        state.subscriptions = state.subscriptions.map((s: any) => {
           const dailyStats: Record<string, { count: number; bytes: number }> =
             {};
           const rawStats: Record<
@@ -452,29 +475,17 @@ export const useSubscriptionStore = create(
  * - twitter：原逻辑，走 twitter/api，新推文自动下载
  * - pawchive：走适配器（目录结构：saveDirBase/创作者名/帖子标题）
  */
-const checksInFlight = new Map<string, Promise<{ downloaded: number }>>();
-
-export async function checkSubscription(
-  sub: Subscription,
-): Promise<{ downloaded: number }> {
-  const inFlight = checksInFlight.get(sub.id);
-  if (inFlight) return inFlight;
+async function checkSubscription(sub: Subscription): Promise<CheckResult> {
   const current = useSubscriptionStore.getState().subscriptions.find(
     (entry) => entry.id === sub.id,
   );
-  if (!current) return { downloaded: 0 };
-
-  const run = Promise.resolve().then(() => {
-    if (current.source === 'twitter') return checkTwitterSubscription(current);
-    if (current.source === 'pixiv') return checkPixivSubscription(current);
-    return checkArchiverSubscription(current);
-  });
-  checksInFlight.set(sub.id, run);
-  try {
-    return await run;
-  } finally {
-    checksInFlight.delete(sub.id);
+  if (!current) return { downloaded: 0, outcome: 'skipped' };
+  if (current.source === 'twitter') {
+    if (Date.now() < rateLimitedUntil) return { downloaded: 0, outcome: 'cooldown' };
+    return checkTwitterSubscription(current);
   }
+  if (current.source === 'pixiv') return checkPixivSubscription(current);
+  return checkArchiverSubscription(current);
 }
 
 /** 旧基线必须出现在本页，才能确认排在它之前且匹配规则的内容。 */
@@ -533,7 +544,7 @@ function failedAfterRefresh(
  */
 async function checkTwitterSubscription(
   sub: Subscription,
-): Promise<{ downloaded: number }> {
+): Promise<CheckResult> {
   const { updateSubscription } = useSubscriptionStore.getState();
 
   const update = (patch: Partial<Subscription>) =>
@@ -541,22 +552,8 @@ async function checkTwitterSubscription(
 
   // 检查 cookie 是否就绪
   if (!useAppStateStore.getState().cookieString) {
-    update({ status: 'error', errorMessage: '未登录，请先配置 Cookie' });
-    return { downloaded: 0 };
-  }
-
-  // X 限流冷却中：不再发请求，等窗口重置
-  if (Date.now() < rateLimitedUntil) {
-    const mins = Math.max(
-      1,
-      Math.ceil((rateLimitedUntil - Date.now()) / 60000),
-    );
-    update({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      errorMessage: `X 限流中，约 ${mins} 分钟后重试`,
-    });
-    return { downloaded: 0 };
+    update({ status: 'error', errorMessage: '未登录，请先配置 Cookie', lastCheckedAt: Date.now() });
+    return { downloaded: 0, outcome: 'skipped' };
   }
 
   update({ status: 'running', errorMessage: undefined });
@@ -580,6 +577,8 @@ async function checkTwitterSubscription(
       try {
         await syncSubscriptionRetweets(sub, user);
       } catch (err) {
+        const resetAt = (err as { rateLimitReset?: number })?.rateLimitReset;
+        if (resetAt && resetAt > Date.now()) rateLimitedUntil = resetAt;
         log().warn('同步转贴失败', { id: sub.id, err: errorInfo(err) });
         retweetFailure = {
           message: `部分检查失败，转贴未同步：${getErrorMessage(err) || '未知原因'}`,
@@ -589,48 +588,37 @@ async function checkTwitterSubscription(
     }
     if (!retweetFailure) refreshAt = Date.now();
 
-    if (!twitterPosts || twitterPosts.length === 0) {
-      update({
-        ...(retweetFailure
-          ? failedCheck(retweetFailure.message, retweetFailure.at)
-          : successfulCheck(refreshAt ?? Date.now())),
-        displayName: user.name,
-        avatar: user.avatar,
-      });
-      return { downloaded: 0 };
+    // X 媒体页可能乱序、重复或回退。仅处理比旧基线大的 ID，首次只建立基线。
+    const baseline = sub.lastTweetId && /^\d+$/.test(sub.lastTweetId) ? sub.lastTweetId : undefined;
+    const autoDownload = mode !== 'only' && !sub.observe && !isSpectatorOn();
+    const byId = new Map<string, TwitterPost>();
+    for (const post of twitterPosts) {
+      if (/^\d+$/.test(post.id)) byId.set(post.id, post);
     }
-
-    // 取第一条（最新）作为新基线
-    const newestId = twitterPosts[0].id;
+    if (baseline && autoDownload && sub.mediaTypes.includes(MediaType.Photo)) {
+      for (const item of cachedTwitterPhotosSince(user.id, baseline)) {
+        if (byId.has(item.id)) continue;
+        byId.set(item.id, {
+          id: item.id, user, createdAt: dayjs(item.time), fullText: item.text,
+          medias: item.medias.map((m, i) => ({
+            id: item.id + '-' + (i + 1), url: m.url, type: MediaType.Photo,
+          })),
+        });
+      }
+    }
+    const posts = [...byId.values()].sort((a, b) => b.id.length - a.id.length || b.id.localeCompare(a.id));
+    const newPosts = baseline ? posts.filter((p) => BigInt(p.id) > BigInt(baseline)) : [];
+    const newestId = newPosts[0]?.id ?? baseline ?? posts[0]?.id;
     if (mode !== 'only') {
-      const work = firstNewMatchingWork(twitterPosts, sub.lastTweetId, (post) =>
-        (post.medias || []).some((media) => sub.mediaTypes.includes(media.type)),
+      const work = newPosts.find((post) =>
+        post.medias?.some((media) => sub.mediaTypes.includes(media.type)),
       );
       discovery = newWorkRecord(sub, work, Date.now());
     }
 
-    // 是否有新推文：最新一条推文与上次基线不同即视为有新内容
-    const isNew = newestId !== sub.lastTweetId;
-
     let downloaded = 0;
-
-    // 「仅转推」模式：不下载任何内容，只把转贴收进时间流
-    // 超级旁观者：跳过自动下载（仍更新基线，时间流照常）
-    if (
-      isNew &&
-      sub.lastTweetId &&
-      mode !== 'only' &&
-      !isSpectatorOn() &&
-      !sub.observe
-    ) {
-      // 有基线，且最新推文不在本次列表里（即出现了新推文）
-      const newPosts = R.takeWhile(
-        (p: TwitterPost) => p.id !== sub.lastTweetId,
-        twitterPosts,
-      );
-
+    if (newPosts.length && autoDownload) {
       const { batchCreateDownloadTask } = useDownloadStore.getState();
-
       const paramsList: CreateDownloadTaskParams[] = [];
       for (const post of newPosts) {
         const medias = (post.medias || []).filter((m) =>
@@ -647,15 +635,8 @@ async function checkTwitterSubscription(
       }
 
       if (paramsList.length > 0) {
-        // aria2 未就绪时跳过下载（保留基线，避免下次重复抓取），稍后自动重试
-        if (!aria2.ready) {
-          log().warn('Aria2 is not ready, skip downloading for subscription', {
-            id: sub.id,
-            count: paramsList.length,
-          });
-        } else {
-          downloaded = await batchCreateDownloadTask(paramsList);
-        }
+        if (!aria2.ready) throw new Error('下载引擎尚未就绪，保留上次进度等待重试');
+        downloaded = await batchCreateDownloadTask(paramsList);
       }
     }
 
@@ -671,7 +652,7 @@ async function checkTwitterSubscription(
       dailyStats: addDailyStats(sub.dailyStats, downloaded),
     });
 
-    return { downloaded };
+    return { downloaded, outcome: retweetFailure ? 'failed' : 'success' };
   } catch (err: unknown) {
     log().error('Subscription check failed', {
       id: sub.id,
@@ -682,14 +663,14 @@ async function checkTwitterSubscription(
         ...failedAfterRefresh(getErrorMessage(err) || '未知原因', refreshAt),
         ...discovery,
       });
-      return { downloaded: 0 };
+      return { downloaded: 0, outcome: 'failed' };
     }
     if (retweetFailure) {
       update({
         ...failedCheck(retweetFailure.message, retweetFailure.at),
         ...discovery,
       });
-      return { downloaded: 0 };
+      return { downloaded: 0, outcome: 'failed' };
     }
     const resetAt = (err as { rateLimitReset?: number })?.rateLimitReset;
     let message = getErrorMessage(err) || '未知原因';
@@ -702,7 +683,7 @@ async function checkTwitterSubscription(
       message = `X 限流，${hm} 后重试`;
     }
     update(failedCheck(message, Date.now()));
-    return { downloaded: 0 };
+    return { downloaded: 0, outcome: 'failed' };
   }
 }
 
@@ -772,7 +753,7 @@ async function syncSubscriptionRetweets(
  */
 async function checkArchiverSubscription(
   sub: Subscription,
-): Promise<{ downloaded: number }> {
+): Promise<CheckResult> {
   const { updateSubscription } = useSubscriptionStore.getState();
   const update = (patch: Partial<Subscription>) =>
     updateSubscription(sub.id, patch);
@@ -803,7 +784,7 @@ async function checkArchiverSubscription(
         displayName: creator.name || creator.username,
         avatar: creator.avatar,
       });
-      return { downloaded: 0 };
+      return { downloaded: 0, outcome: 'success' };
     }
 
     // 取第一条（最新）作为新基线
@@ -852,17 +833,8 @@ async function checkArchiverSubscription(
           }
         }
         if (paramsList.length > 0) {
-          if (!aria2.ready) {
-            log().warn(
-              'Aria2 is not ready, skip downloading for subscription',
-              {
-                id: sub.id,
-                count: paramsList.length,
-              },
-            );
-          } else {
-            downloaded = await batchCreateDownloadTask(paramsList, batch);
-          }
+          if (!aria2.ready) throw new Error('下载引擎尚未就绪，保留上次进度等待重试');
+          downloaded = await batchCreateDownloadTask(paramsList, batch);
         }
         for (const post of linkOnlyPosts) {
           try {
@@ -892,7 +864,7 @@ async function checkArchiverSubscription(
       dailyStats: addDailyStats(sub.dailyStats, downloaded),
     });
 
-    return { downloaded };
+    return { downloaded, outcome: 'success' };
   } catch (err: unknown) {
     log().error('Pawchive subscription check failed', {
       id: sub.id,
@@ -905,7 +877,7 @@ async function checkArchiverSubscription(
         : failedAfterRefresh(message, refreshAt)),
       ...discovery,
     });
-    return { downloaded: 0 };
+    return { downloaded: 0, outcome: 'failed' };
   }
 }
 
@@ -937,7 +909,10 @@ function pixivWorkToFeedItem(work: PixivWork, user?: PixivUser) {
     postUrl: `https://www.pixiv.net/artworks/${work.id}`,
     source: 'pixiv',
   };
-  return platformPostToFeedItem(post, 'pixiv');
+  return {
+    ...platformPostToFeedItem({ ...post, views: work.views, bookmarks: work.bookmarks }, 'pixiv'),
+    imageCount: work.type === 'ugoira' ? 0 : work.pageCount,
+  };
 }
 
 /**
@@ -947,7 +922,7 @@ function pixivWorkToFeedItem(work: PixivWork, user?: PixivUser) {
  */
 async function checkPixivSubscription(
   sub: Subscription,
-): Promise<{ downloaded: number }> {
+): Promise<CheckResult> {
   const { updateSubscription } = useSubscriptionStore.getState();
   const update = (patch: Partial<Subscription>) =>
     updateSubscription(sub.id, patch);
@@ -959,7 +934,7 @@ async function checkPixivSubscription(
       errorMessage: '未配置 pixiv refresh_token，请到「设置 → pixiv」填写',
       lastCheckedAt: Date.now(),
     });
-    return { downloaded: 0 };
+    return { downloaded: 0, outcome: 'skipped' };
   }
 
   update({ status: 'running', errorMessage: undefined });
@@ -1005,7 +980,7 @@ async function checkPixivSubscription(
         ).filter(matches);
         for (const work of newWorks) {
           try {
-            downloaded += await downloadPixivWork(work, batch);
+            downloaded += await downloadPixivWork(work, batch, sub.id);
           } catch (err) {
             log().warn('pixiv 作品下载失败', { id: work.id, err });
           }
@@ -1033,14 +1008,14 @@ async function checkPixivSubscription(
       dailyStats: addDailyStats(sub.dailyStats, downloaded),
     });
 
-    return { downloaded };
+    return { downloaded, outcome: 'success' };
   } catch (err: unknown) {
     log().error('pixiv subscription check failed', {
       id: sub.id,
       err: errorInfo(err),
     });
     update(failedCheck(getErrorMessage(err) || '未知原因', Date.now()));
-    return { downloaded: 0 };
+    return { downloaded: 0, outcome: 'failed' };
   }
 }
 
@@ -1090,6 +1065,7 @@ async function scheduleSubscriptions() {
 
   const due = subscriptions.filter((sub) => {
     if (!sub.enabled) return false;
+    if (sub.source === 'twitter' && now < rateLimitedUntil) return false;
     if (sub.status === 'running') return false;
     if (!sub.lastCheckedAt) return true; // 从未检查过
     const base = (sub.intervalMin || DEFAULT_INTERVAL_MIN) * 60 * 1000;
@@ -1100,7 +1076,7 @@ async function scheduleSubscriptions() {
   });
 
   // 限流检查所有到点订阅（避免瞬时高并发被 X 风控）
-  await checkSubscriptionsThrottled(due);
+  if (!round && due.length) await enqueueChecks(due).finished;
 
   setTimeout(scheduleSubscriptions, 1000);
 }
@@ -1118,5 +1094,10 @@ onTaskCompleted.listen((task) => {
   });
 });
 
-// 注意：调度循环不在这里启动，改由 persist 的 onRehydrateStorage 在水合完成后启动
-// （见上方 useSubscriptionStore 配置），避免早于读取 subscriptions.json 就写盘清空订阅。
+// 主窗口恢复旧档案、启动 aria2 并绑定下载事件后再检查到期作者。
+let schedulerStarted = false;
+export function startSubscriptionScheduler() {
+  if (schedulerStarted || !useSubscriptionStore.persist.hasHydrated()) return;
+  schedulerStarted = true;
+  void scheduleSubscriptions();
+}

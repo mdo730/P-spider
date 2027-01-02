@@ -80,7 +80,12 @@ function bootstrapPetWindow() {
  */
 async function renderMainApp(): Promise<void> {
   await import('./stores/download-history');
-  await import('./stores/subscription');
+  const { useSubscriptionStore } = await import('./stores/subscription');
+  const { useAppStateStore } = await import('./stores/app-state');
+  await Promise.all([
+    restoreProfile(useAppStateStore.persist, 'app-state'),
+    restoreProfile(useSubscriptionStore.persist, 'subscriptions'),
+  ]);
   await import('./stores/figmemo');
   await import('./stores/moeyo');
   await import('./pet/activity-bridge');
@@ -143,6 +148,18 @@ async function ensureExplorerMenu(): Promise<void> {
   }
 }
 
+// 明确等待旧档案加载，避免启动阶段的代理检测、引导和订阅轮询写入默认值。
+// Zustand 的 rehydrate 在读取失败时也会返回，需同时检查 hasHydrated。
+async function restoreProfile(
+  persist: { rehydrate: () => void | Promise<void>; hasHydrated: () => boolean },
+  name: string,
+) {
+  await persist.rehydrate();
+  if (!persist.hasHydrated() && ('__TAURI__' in window || '__TAURI_INTERNALS__' in window)) {
+    throw new Error('无法加载 ' + name + '.json，请检查文件和目录权限后重启。');
+  }
+}
+
 async function bootstrap() {
   bootstrapLogger();
   blockNativeContextMenu();
@@ -153,6 +170,8 @@ async function bootstrap() {
   }
 
   log.info(`App bootstrap, version=${PACKAGE_JSON_VERSION}`);
+  const { useSettingsStore } = await import('./stores/settings');
+  await restoreProfile(useSettingsStore.persist, 'settings');
   await ensureExplorerMenu();
   if (await handleImageSearchArg()) return;
   await renderMainApp();
@@ -164,7 +183,7 @@ async function bootstrap() {
     );
   }
 
-  // 若已解锁且启用桌面宠物 → 随软件启动显示（等 app-state 异步水合后再判断）
+  // 若已解锁且启用桌面宠物，随软件启动显示
   window.setTimeout(async () => {
     const { useAppStateStore } = await import('./stores/app-state');
     const { openPetWindow } = await import('./pet');
@@ -173,4 +192,8 @@ async function bootstrap() {
   }, 1500);
 }
 
-bootstrap();
+bootstrap().catch((error) => {
+  log.error('Bootstrap failed', error);
+  const root = document.getElementById('root');
+  if (root) root.textContent = '启动失败。' + (error instanceof Error ? error.message : '请检查应用日志。');
+});

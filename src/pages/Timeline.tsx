@@ -148,7 +148,8 @@ import hpoiIcon from '../assets/platform-icons/hpoi.png';
 import { toAssetUrl } from '../utils/asset';
 import { openPath, openUrl, showInFolder } from '../utils/shell';
 import { useHomepageStore } from '../stores/homepage';
-import { useSubscriptionStore } from '../stores/subscription';
+import { hasSubscriptionAlert } from '../utils/filter-subscriptions';
+import { checkSummaryText, useSubscriptionProgress, useSubscriptionStore } from '../stores/subscription';
 import { useSiteCacheStore } from '../stores/site-cache';
 import { ROUTES } from '../constants/routes';
 import MediaType from '../enums/MediaType';
@@ -589,7 +590,14 @@ export const TimelinePage: React.FC = () => {
   const [loading, setLoading] = useState(!groupsCache);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const checkProgress = useSubscriptionStore((s) => s.checkProgress);
+  const checkProgress = useSubscriptionProgress();
+  // 收起时保留原内容宽度，让铃铛右边缘保持原位。
+  const lastProgress = useRef(checkProgress);
+  useEffect(() => {
+    if (checkProgress) lastProgress.current = checkProgress;
+  }, [checkProgress]);
+  const progress = checkProgress ?? lastProgress.current;
+  const alertCount = useSubscriptionStore((s) => s.subscriptions.filter(hasSubscriptionAlert).length);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const maxTextLen = useSettingsStore((s) => s.timeline?.maxTextLen ?? 200);
@@ -830,12 +838,9 @@ export const TimelinePage: React.FC = () => {
               }
             })
         : Promise.resolve();
-      // 订阅检查（含转贴更新）
-      if (subs.subscriptions.length > 0) {
-        await subs.checkAll().catch(() => {
-          // 单个订阅失败不阻断整体刷新
-        });
-      }
+      const result = subs.subscriptions.length
+        ? await subs.checkAll().catch(() => null)
+        : undefined;
       await hpoiTask;
       const merged = await build();
       groupsCache = merged;
@@ -846,7 +851,10 @@ export const TimelinePage: React.FC = () => {
       setGroups(merged);
       setVisibleCount(visibleCountCache);
       void resolveMissingMedia(merged);
-      message.success('已更新');
+      if (result === null) message.warning('动态已更新，订阅检查失败');
+      else if (result && (result.failed || result.skipped || result.cooldown))
+        message.warning(checkSummaryText(result));
+      else message.success('已更新');
     } finally {
       setRefreshing(false);
     }
@@ -1118,31 +1126,6 @@ export const TimelinePage: React.FC = () => {
 
       {/* 右下角工具栏 */}
       <div className="fixed right-6 bottom-6 z-50 flex flex-col items-end gap-3">
-        {checkProgress?.running && (
-          <div className="flex items-center gap-2 rounded-full border border-app-border-1 bg-app-white/95 px-3 py-2 shadow-lg">
-            <Progress
-              type="circle"
-              size={30}
-              percent={
-                checkProgress.total
-                  ? Math.round((checkProgress.done / checkProgress.total) * 100)
-                  : 0
-              }
-              format={() => `${checkProgress.done}`}
-            />
-            <div className="text-xs leading-tight">
-              <div className="font-medium">
-                更新订阅 {checkProgress.done}/{checkProgress.total}
-              </div>
-              <div className="max-w-[170px] truncate text-app-text-5">
-                {checkProgress.current}
-                {checkProgress.newCount > 0
-                  ? ` · 新增 ${checkProgress.newCount}`
-                  : ''}
-              </div>
-            </div>
-          </div>
-        )}
         <TimelineDateScrubber
           groups={displayedGroups}
           rangeDays={rangeDays}
@@ -1152,12 +1135,40 @@ export const TimelinePage: React.FC = () => {
           id="timeline-subscriptions-button"
           data-guide="timeline-subscriptions"
           type="button"
-          title="订阅管理"
+          title={alertCount ? '订阅管理 · ' + alertCount + ' 条异常提醒' : '订阅管理'}
           aria-label="订阅管理"
+          aria-description={alertCount ? alertCount + ' 条异常提醒' : undefined}
           onClick={() => useRouteStore.getState().openPanel('subscription')}
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-app-surface text-app-text-3 shadow-lg ring-1 ring-app-text-1/5 transition-all duration-200 hover:scale-110 hover:text-ant-color-primary active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ant-color-primary"
+          className={`flex items-center justify-end overflow-hidden rounded-full shadow-lg transition-all duration-200 motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ant-color-primary ${
+            checkProgress
+              ? '-my-0.5 h-12 max-w-72 border border-app-border-1 bg-app-white/95'
+              : 'h-11 max-w-11 bg-app-surface ring-1 ring-app-text-1/5 hover:scale-110 active:scale-95'
+          }`}
         >
-          <BellOutlined className="text-lg" aria-hidden />
+          {progress && (
+            <span aria-hidden={!checkProgress} className="flex shrink-0 items-center gap-2 py-2 pl-3">
+              <Progress
+                type="circle"
+                size={30}
+                percent={progress.total ? Math.round((progress.done / progress.total) * 100) : 0}
+                format={() => String(progress.done)}
+              />
+              <span className="text-left text-xs leading-tight">
+                <span className="block font-medium">
+                  更新订阅 {progress.done}/{progress.total}
+                </span>
+                <span className="block max-w-[170px] truncate text-app-text-5">
+                  {progress.current}
+                  {progress.newCount > 0 ? ' · 新增 ' + progress.newCount : ''}
+                </span>
+              </span>
+            </span>
+          )}
+          <span className={`flex w-11 shrink-0 justify-center ${
+            alertCount ? 'text-ant-color-error' : 'text-app-text-3 hover:text-ant-color-primary'
+          }`}>
+            <BellOutlined className="text-lg" aria-hidden />
+          </span>
         </button>
         <button
           type="button"

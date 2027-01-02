@@ -6,7 +6,7 @@ import { AriaStatus } from '../utils/aria2';
 
 /**
  * 失败下载任务持久化（%APPDATA%\p-spider\failed-downloads.json）。
- * - 保存 Pawchive 未完成任务及其他平台最近的失败任务
+ * - 保存 Pawchive 未完成任务及其他平台最近的失败、暂停和未完成任务
  * - 写入防抖 + 最长等待 + 串行化 + 临时文件原子替换
  */
 const FILE_NAME = 'failed-downloads.json';
@@ -41,12 +41,9 @@ function retainTasks(tasks: DownloadTask[]): DownloadTask[] {
 }
 
 function failedTasksOf(tasks: DownloadTask[]): DownloadTask[] {
-  return retainTasks(tasks.filter(
-      (t) =>
-        !t.isMega &&
-        (t.status === AriaStatus.Error || t.gid.startsWith('pending-') ||
-          (t.source === 'pawchive' && (t.status === AriaStatus.Active ||
-            t.status === AriaStatus.Waiting || t.status === AriaStatus.Paused))),
+  return retainTasks(tasks.filter((t) =>
+    !t.isMega && (t.status === AriaStatus.Error || t.status === AriaStatus.Active ||
+      t.status === AriaStatus.Waiting || t.status === AriaStatus.Paused),
   ));
 }
 
@@ -77,7 +74,7 @@ function snapshot(tasks: DownloadTask[]): DownloadTask[] {
     const isRetrying = !!t.retryingAt;
     const paused = t.status === AriaStatus.Paused;
     const restarted = !paused && (isPending || isRetrying);
-    const interrupted = t.source === 'pawchive' && (!isPending || paused) && t.status !== AriaStatus.Error;
+    const interrupted = !isRetrying && (!isPending || paused) && t.status !== AriaStatus.Error;
     return {
       ...t,
       // 精简体积：单条任务的媒体已在 task.media 中，帖子只需保留展示/历史所需字段

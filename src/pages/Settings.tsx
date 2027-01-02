@@ -1,3 +1,4 @@
+import { FOOTER_PAGES } from '../constants/navigation';
 import { getErrorMessage } from '../utils/error';
 import React, { useEffect, useState } from 'react';
 import { invoke, dialog, fs } from '@tauri-apps/api';
@@ -116,6 +117,7 @@ export const Settings: React.FC = () => {
   const content = React.useRef<HTMLDivElement>(null);
   const settingsTab = useSettingsUiStore((s) => s.tab);
   const setSettingsTab = useSettingsUiStore((s) => s.setTab);
+  const assistantAccess = useSettingsStore((s) => s.assistantAccess);
   const agentDirectory = useSettingsStore((s) => s.agentSnapshot?.directory);
   const agentLiveAccess = useSettingsStore((s) => s.agentSnapshot?.allowLiveAccess === true);
   const agentDownloadActions = useSettingsStore((s) => s.agentSnapshot?.allowDownloadActions === true);
@@ -257,6 +259,12 @@ export const Settings: React.FC = () => {
     setBuiltinSubDraft(builtinCfg.subscriptionUrl || '');
   }, [builtinCfg.subscriptionUrl]);
   const clashRunning = useClashStore((s) => s.running);
+  const clashNotice = useClashStore((s) => s.notice);
+  useEffect(() => {
+    if (!builtinCfg.enable || !clashRunning) return;
+    const timer = window.setInterval(() => void useClashStore.getState().syncStatus(), 5000);
+    return () => window.clearInterval(timer);
+  }, [builtinCfg.enable, clashRunning]);
   const systemProxyUrl = useAppStateStore((s) => s.systemProxyUrl);
   const clashNodes = useClashStore((s) => s.nodes);
   const clashDelays = useClashStore((s) => s.delays);
@@ -352,7 +360,9 @@ export const Settings: React.FC = () => {
         if (filteredV6 > 0) {
           message.info(`已自动隐藏 ${filteredV6} 个本机无法连接的 IPv6 节点`);
         }
-        message.success('内置代理已启动');
+        const notice = useClashStore.getState().notice;
+        if (notice) message.warning(notice);
+        else message.success('内置代理已启动');
       } else {
         await useClashStore.getState().stop();
         await updateOne('proxy', 'url', builtinCfg.savedUrl || proxyCfg.url);
@@ -386,7 +396,9 @@ export const Settings: React.FC = () => {
     try {
       await updateOne('builtinProxy', 'subscriptionUrl', sub);
       await useClashStore.getState().start(sub, builtinCfg.port || 7899);
-      message.success('已刷新订阅');
+      const notice = useClashStore.getState().notice;
+      if (notice) message.warning(notice);
+      else message.success('已刷新订阅');
     } catch (err: unknown) {
       message.error(getErrorMessage(err) || '刷新失败');
     } finally {
@@ -399,7 +411,7 @@ export const Settings: React.FC = () => {
     // 已启用时改了链接 → 直接重新应用
     if (builtinCfg.enable === true && v) void onRefreshBuiltin();
   };
-  const orderedRoutes = applySidebarOrder(sidebarOrder);
+  const orderedRoutes = applySidebarOrder(sidebarOrder).filter((route) => !FOOTER_PAGES.includes(route.id));
   const moveSidebarRoute = (idx: number, dir: -1 | 1) => {
     const ids = orderedRoutes.map((r) => r.id);
     const j = idx + dir;
@@ -1643,7 +1655,7 @@ export const Settings: React.FC = () => {
                   >
                     刷新订阅
                   </Button>
-                  <span className="text-xs text-app-text-5">
+                  <span className="text-xs text-app-text-5" title={clashNotice || undefined}>
                     {clashRunning ? '运行中' : '未运行'}
                   </span>
                 </div>
@@ -1727,7 +1739,7 @@ export const Settings: React.FC = () => {
                   {!clashCoreInstalled
                     ? '先点「安装内核」下载核心（约 30MB，不随安装包分发），再填订阅链接、打开「启用」。'
                     : builtinCfg.enable === true
-                      ? '已启用：应用所有请求走本地端口（上面「使用系统代理 / 代理地址」被临时覆盖，关闭时还原）。改了链接点「刷新订阅」生效。'
+                      ? clashRunning ? '应用请求通过内置代理。' : '代理未连接，请刷新订阅。'
                       : '先填订阅链接，再打开「启用」。启用后应用所有请求走本地端口，核心拉取订阅需几秒。'}
                 </div>
               </div>
@@ -1834,11 +1846,16 @@ export const Settings: React.FC = () => {
             </Section>
             <Section name="agent-snapshot">
               <div className="space-y-2" data-guide="settings-agent">
-                <AgentConnectButtons />
-                <p className="text-sm text-app-text-4">
-                  设置收件目录后，页面快照、HPOI 校正任务和图片想法都会交给连接到该目录的本机智能体。未设置时，纸飞机仍可复制页面快照。
-                </p>
                 <div className="flex flex-wrap items-center gap-2">
+                  <AgentConnectButtons />
+                  {assistantAccess !== undefined && (
+                    <Button
+                      size="small"
+                      onClick={() => useSettingsStore.setState({ assistantAccess: undefined })}
+                    >
+                      {assistantAccess ? '撤销助手授权' : '重新询问助手权限'}
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     onClick={async () => {

@@ -65,6 +65,9 @@ export interface PlatformMedia {
 
 /** 内容（推文/帖子），跨平台统一 */
 export interface PlatformPost {
+  views?: number;
+  likes?: number;
+  bookmarks?: number;
   id: string;
   creator: PlatformCreator;
   publishedAt?: Dayjs;

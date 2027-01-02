@@ -368,3 +368,14 @@ html[data-site-page-transition]::view-transition {
   outline-offset: 4px;
   border-radius: 4px;
 }
+
+@keyframes download-indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.download-indeterminate {
+  animation: download-indeterminate 1.35s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .download-indeterminate { animation: none; transform: translateX(100%); }
+}

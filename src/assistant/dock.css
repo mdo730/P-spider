@@ -1,0 +1,45 @@
+/* Keep the dock mounted for exit motion and preserve the conversation. */
+.pspider-navigation-shell:has(> .pspider-assistant-dock) {
+  --dock-width: clamp(360px, 26vw, 420px);
+  transition: width 220ms ease;
+}
+.pspider-navigation-shell:has(> .pspider-assistant-dock[data-open='true']) {
+  --assistant-width: var(--dock-width);
+  width: calc(100% - var(--assistant-width));
+}
+.pspider-assistant-dock {
+  position: fixed;
+  inset: 0 0 var(--pspider-footer-height) auto;
+  width: var(--dock-width);
+  z-index: 890;
+  border-left: 1px solid rgb(var(--app-border-2));
+  transition:
+    transform 220ms ease,
+    opacity 180ms ease,
+    visibility 0s;
+}
+.pspider-assistant-dock[data-open='false'] {
+  transform: translateX(100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s, 0s, 220ms;
+}
+.pspider-navigation-shell > [data-guide='assistant'],
+.pspider-navigation-shell > .pspider-guide-button,
+.pspider-route-content .fixed:is(.right-5, .right-6) {
+  margin-right: var(--assistant-width, 0px);
+  transition:
+    margin-right 220ms ease,
+    color 150ms ease,
+    background-color 150ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pspider-navigation-shell:has(> .pspider-assistant-dock),
+  .pspider-assistant-dock,
+  .pspider-navigation-shell > [data-guide='assistant'],
+  .pspider-navigation-shell > .pspider-guide-button,
+  .pspider-route-content .fixed:is(.right-5, .right-6) {
+    transition: none;
+  }
+}

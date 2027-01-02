@@ -1,6 +1,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assistant;
+mod codex;
 mod agent_library;
 mod agent_library_duplicates;
 mod library_merge;
@@ -389,7 +391,10 @@ fn main() {
             match event {
                 SystemTrayEvent::MenuItemClick { id, .. } => match id.as_str() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        codex::shutdown();
+                        app.exit(0);
+                    }
                     _ => {}
                 },
                 // 左键单击 / 双击托盘图标 → 直接显示主窗口
@@ -413,6 +418,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+          assistant::detect_assistant_clients,
+          codex::codex_models,
+          codex::assistant_send,
+          codex::assistant_close,
           agent_library::agent_library_folders,
           agent_library::agent_library_folder_action,
           agent_library_duplicates::agent_library_scan_duplicate_files,
@@ -464,6 +473,7 @@ fn main() {
           library_visual::library_visual,
           hist_db::hist_append,
           hist_db::hist_recent,
+          hist_db::hist_activity_totals,
           hist_db::hist_by_paths,
           hist_db::hist_rename_path,
           hist_db::hist_platform_segments,
@@ -519,6 +529,7 @@ fn main() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                codex::shutdown();
                 clash::kill();
             }
         });

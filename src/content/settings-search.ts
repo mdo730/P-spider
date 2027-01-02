@@ -85,7 +85,7 @@ export const SETTINGS_INDEX = [
     'agent',
     '智能体接入与收件目录',
     '复制接入指令，选择或清除收件目录',
-    'AI接入 本地MCP 复制给Codex 复制给OpenCode 复制给DSH 页面快照 纸飞机 收件箱 智能体目录 快照目录 选择收件目录',
+    'AI接入 本地MCP 复制给Codex 复制给DSH 撤销助手授权 重新询问助手权限 收件箱 智能体目录 选择收件目录',
   ),
   item('agent-snapshot', 'live', '实时访问', '选择智能体收件目录后可用', '允许访问'),
   item('agent-snapshot', 'library-permission', '本地库权限', '开启实时访问后可选只读、逐次确认或完全权限', '智能体权限'),

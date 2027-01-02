@@ -12,31 +12,8 @@ async function writeJsonFile<T = any>(filePath: string, value: T) {
   // 原子写：先写临时文件再替换，避免写入过程中被并发读/写到半截
   const tmp = `${filePath}.tmp`;
   await fs.writeTextFile(tmp, json);
-  try {
-    await fs.removeFile(filePath);
-  } catch {
-    // 目标不存在
-  }
-  try {
-    await fs.renameFile(tmp, filePath);
-  } catch {
-    // rename 失败则回退直接覆盖
-    await fs.writeTextFile(filePath, json);
-    try {
-      await fs.removeFile(tmp);
-    } catch {
-      // ignore
-    }
-  }
-}
-
-async function getJsonFile(filePath: string): Promise<any | null> {
-  if (!(await fs.exists(filePath))) {
-    return null;
-  }
-
-  const text = await fs.readTextFile(filePath);
-  return JSON.parse(text);
+  // Windows 的 rename 支持替换目标。失败时保留原档和临时文件，不先删旧档。
+  await fs.renameFile(tmp, filePath);
 }
 
 async function resolveFilePath(name: string): Promise<string> {
@@ -53,11 +30,21 @@ export function createTauriFileStorage<T>(): PersistStorage<T> | undefined {
   return {
     async getItem(name) {
       const filePath = await resolveFilePath(name);
-      if (!(await fs.exists(filePath))) {
-        return null;
+      // 旧版先删除原文件再改名，若中途退出可从完整的临时文件恢复。
+      const profile = ['settings', 'subscriptions', 'app-state'].includes(name);
+      let source = filePath;
+      if (!(await fs.exists(source))) {
+        source += '.tmp';
+        if (!profile || !(await fs.exists(source))) return null;
       }
-
-      return await getJsonFile(filePath);
+      const data = JSON.parse((await fs.readTextFile(source)).replace(/^\uFEFF/, ''));
+      if (profile) {
+        if (!data?.state || typeof data.state !== 'object' || Array.isArray(data.state) ||
+          (name === 'subscriptions' && !Array.isArray(data.state.subscriptions))) {
+          throw new Error(name + '.json 数据格式异常');
+        }
+      }
+      return data;
     },
     async removeItem(name) {
       const filePath = await resolveFilePath(name);

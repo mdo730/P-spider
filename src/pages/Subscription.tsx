@@ -28,7 +28,7 @@ import { PageHeader } from '../components/PageHeader';
 import { ROUTES } from '../constants/routes';
 import MediaType from '../enums/MediaType';
 import { Subscription } from '../interfaces/Subscription';
-import { retweetModeOf } from '../stores/subscription';
+import { checkSummaryText, retweetModeOf, useSubscriptionProgress } from '../stores/subscription';
 import { pinUserFolderName } from '../services/user-folders';
 import { routedDownloadDir } from '../services/download-routing';
 import xIcon from '../assets/platform-icons/x.png';
@@ -48,6 +48,7 @@ import { useRemoteImageSrc } from '../hooks/useRemoteImage';
 import {
   effectiveSubscriptionStatus,
   filterSubscriptions,
+  hasSubscriptionAlert,
   type SubscriptionFilter,
 } from '../utils/filter-subscriptions';
 
@@ -193,7 +194,7 @@ function SubscriptionCheckTimes({ sub }: { sub: Subscription }) {
 
 export const SubscriptionPage: React.FC = () => {
   const { message } = App.useApp();
-  const [checkingAll, setCheckingAll] = useState(false);
+  const progress = useSubscriptionProgress();
   const filter = useRouteStore((state) => state.subscriptionFilter);
   const setFilter = useRouteStore((state) => state.setSubscriptionFilter);
   const pinned = useSettingsStore((state) => state.sidebar?.subscriptionPinned === true);
@@ -204,6 +205,7 @@ export const SubscriptionPage: React.FC = () => {
     setEnabled,
     checkNow,
     checkAll,
+    ignoreAllAlerts,
   } = useSubscriptionStore();
   const viewMode =
     useSettingsStore((s) => s.subscription?.viewMode) || 'detail';
@@ -212,6 +214,7 @@ export const SubscriptionPage: React.FC = () => {
     () => filterSubscriptions(subscriptions, filter),
     [subscriptions, filter],
   );
+  const alertCount = subscriptions.filter(hasSubscriptionAlert).length;
   const hasFilters = Boolean(
     filter.keyword || filter.source || filter.receiveMode || filter.status,
   );
@@ -221,14 +224,13 @@ export const SubscriptionPage: React.FC = () => {
       message.info('暂无订阅');
       return;
     }
-    setCheckingAll(true);
     try {
-      await checkAll();
-      message.success('所有订阅已检查完毕');
+      const result = await checkAll();
+      const text = checkSummaryText(result);
+      if (result.failed || result.skipped || result.cooldown) message.warning(text);
+      else message.success(text);
     } catch (err: unknown) {
       message.error(`检查失败：${getErrorMessage(err) || '未知原因'}`);
-    } finally {
-      setCheckingAll(false);
     }
   };
 
@@ -267,11 +269,11 @@ export const SubscriptionPage: React.FC = () => {
             />
             <Button
               icon={<ReloadOutlined />}
-              loading={checkingAll}
+              loading={!!progress}
               onClick={onCheckAll}
               disabled={subscriptions.length === 0}
             >
-              刷新全部订阅
+              {progress ? '检查进行中 ' + progress.done + '/' + progress.total : '刷新全部订阅'}
             </Button>
           </div>
         </div>
@@ -316,7 +318,7 @@ export const SubscriptionPage: React.FC = () => {
                 aria-label="筛选检查状态"
                 placeholder="全部状态"
                 className="w-32"
-                options={STATUS_FILTERS}
+                options={[...STATUS_FILTERS, { value: 'alerts', label: '未忽略异常' }]}
                 value={filter.status}
                 onChange={(status: SubscriptionFilter['status']) =>
                   setFilter((previous) => ({ ...previous, status }))
@@ -326,6 +328,22 @@ export const SubscriptionPage: React.FC = () => {
                 <Button onClick={() => setFilter({})}>清除筛选</Button>
               )}
             </div>
+            {alertCount > 0 && (
+              <div className="mt-3 flex items-center gap-3">
+                <Button size="small" danger aria-pressed={filter.status === 'alerts'}
+                  onClick={() => setFilter({ status: 'alerts' })}>
+                  订阅异常 {alertCount}
+                </Button>
+                <Button size="small" title="忽略所有当前异常提醒，保留订阅和检查规则"
+                  onClick={() => {
+                    ignoreAllAlerts();
+                    if (filter.status === 'alerts') setFilter({});
+                    message.info('已忽略 ' + alertCount + ' 条异常提醒，订阅已保留');
+                  }}>
+                  忽略全部
+                </Button>
+              </div>
+            )}
             <p role="status" className="mt-2 text-sm text-app-text-4">
               显示 {visibleSubscriptions.length} / {subscriptions.length} 位作者
             </p>
@@ -534,7 +552,9 @@ const SubscriptionItem: React.FC<SubscriptionItemProps> = ({
             <Tag color={status.color}>{status.text}</Tag>
             {sub.errorMessage && (
               <Tooltip title={sub.errorMessage}>
-                <Tag color="error">错误详情</Tag>
+                <Tag color={sub.ignoredError === sub.errorMessage ? 'default' : 'error'}>
+                  {sub.ignoredError === sub.errorMessage ? '已忽略' : '错误详情'}
+                </Tag>
               </Tooltip>
             )}
             {retweetModeOf(sub) === 'include' && (

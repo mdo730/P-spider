@@ -51,10 +51,10 @@ function buildPost(
  * - ugoira 动图：下载 zip → Rust(ffmpeg) 转 mp4（勾选 GIF 转真 gif 时转 gif）
  * 返回加入下载的媒体数。
  */
-export async function downloadPixivWork(work: PixivWork, batch = newDownloadBatch()): Promise<number> {
+export async function downloadPixivWork(work: PixivWork, batch = newDownloadBatch(), subscriptionId?: string): Promise<number> {
   const detail = await fetchPixivWorkDetail(work.id);
   if (detail.type === 'ugoira') {
-    await downloadPixivUgoira(detail, work.thumbUrl);
+    await downloadPixivUgoira(detail, work.thumbUrl, subscriptionId);
     return 1;
   }
   if (detail.urls.length === 0) {
@@ -64,7 +64,7 @@ export async function downloadPixivWork(work: PixivWork, batch = newDownloadBatc
   const { createDownloadTask } = useDownloadStore.getState();
   let count = 0;
   for (const media of post.medias || []) {
-    await createDownloadTask({ source: 'pixiv', post, media, batch });
+    await createDownloadTask({ source: 'pixiv', post, media, batch, subscriptionId });
     count += 1;
   }
   return count;
@@ -73,6 +73,7 @@ export async function downloadPixivWork(work: PixivWork, batch = newDownloadBatc
 async function downloadPixivUgoira(
   detail: Awaited<ReturnType<typeof fetchPixivWorkDetail>>,
   thumbUrl: string,
+  subscriptionId?: string,
 ): Promise<void> {
   const meta = await fetchPixivUgoiraMeta(detail.id);
   if (!meta.zipUrl || meta.frames.length === 0) {
@@ -103,7 +104,7 @@ async function downloadPixivUgoira(
     postUrl: `https://www.pixiv.net/artworks/${detail.id}`,
     source: 'pixiv',
   };
-  await downloadUgoiraFromMedia(post, post.medias![0]);
+  await downloadUgoiraFromMedia(post, post.medias![0], subscriptionId);
 }
 
 /**
@@ -114,11 +115,12 @@ async function downloadPixivUgoira(
 export async function downloadUgoiraFromMedia(
   post: PlatformPost,
   media: PlatformMedia,
+  subscriptionId?: string,
 ): Promise<number> {
-  return withDownloadWrite(() => convertUgoira(post, media));
+  return withDownloadWrite(() => convertUgoira(post, media, subscriptionId));
 }
 
-async function convertUgoira(post: PlatformPost, media: PlatformMedia): Promise<number> {
+async function convertUgoira(post: PlatformPost, media: PlatformMedia, subscriptionId?: string): Promise<number> {
   const ugo = media.ugoira;
   if (!ugo || !ugo.zipUrl || ugo.frames.length === 0) return 0;
   const settings = useSettingsStore.getState();
@@ -167,7 +169,7 @@ async function convertUgoira(post: PlatformPost, media: PlatformMedia): Promise<
     filePath: outPath,
     fileName: task.fileName,
     downloadedAt: Date.now(),
-    source: 'manual',
+    source: subscriptionId ? 'subscription' : 'manual',
     platform: 'pixiv',
     postUrl: post.postUrl,
   });

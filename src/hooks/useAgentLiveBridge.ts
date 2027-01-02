@@ -1,8 +1,9 @@
+import { validateMemoryArgs } from '../services/agent-memory';
 import { fs, path } from '@tauri-apps/api';
 import { appWindow, UserAttentionType } from '@tauri-apps/api/window';
 import { App } from 'antd';
 import { nanoid } from 'nanoid';
-import { createElement, useEffect } from 'react';
+import { createElement, useEffect, useState } from 'react';
 import type { RefObject } from 'react';
 import {
   handleLiveAction,
@@ -31,6 +32,12 @@ function validateArgs(command: Command) {
   const { args, method } = command;
   if (!args || typeof args !== 'object' || Array.isArray(args))
     throw new Error('无效的操作参数。');
+  validateMemoryArgs(args);
+  const { period, metric, kind, note, reference, companyId } = args;
+  if (period !== undefined && (typeof period !== 'string' || !['today','yesterday','last7','last30'].includes(period)))
+    throw new Error('统计日期范围无效。');
+  if (metric !== undefined && (typeof metric !== 'string' || !['views','likes','bookmarks'].includes(metric)))
+    throw new Error('排行指标无效。');
   const {
     id,
     probe,
@@ -86,6 +93,17 @@ function validateArgs(command: Command) {
     throw new Error('操作缺少记录 ID。');
   const positiveId = (value: unknown) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  if (method === 'get_hpoi_product' || method === 'open_hpoi') {
+    if ((method === 'open_hpoi' || itemId !== undefined) && !positiveId(itemId))
+      throw new Error('HPOI 词条 ID 无效。');
+    if (page !== undefined && page !== 'figmemo' && page !== 'moeyo')
+      throw new Error('HPOI 来源页面无效。');
+    if (companyId !== undefined && !positiveId(companyId))
+      throw new Error('HPOI 厂商 ID 无效。');
+  }
+  if (method === 'list_hpoi_company_products' &&
+      (!positiveId(companyId) || (typeof limit === 'number' && limit > 8)))
+    throw new Error('HPOI 厂商 ID 或商品条数无效。');
   if (
     method === 'set_figmemo_hpoi_match' &&
     (!postId ||
@@ -135,6 +153,9 @@ function validateArgs(command: Command) {
       throw new Error('无效的下载账号。');
   }
   return {
+    kind, note, reference, companyId,
+    period,
+    metric,
     id,
     probe,
     page,
@@ -158,6 +179,11 @@ function validateArgs(command: Command) {
     accountId,
     username,
   } as {
+    kind?: 'image' | 'idea' | 'preference';
+    note?: string;
+    reference?: string;
+    period?: import('../services/agent-activity').Period;
+    metric?: import('../services/agent-activity').Metric;
     id?: string;
     probe?: boolean;
     page?: string;
@@ -166,6 +192,7 @@ function validateArgs(command: Command) {
     limit?: number;
     postId?: string;
     itemId?: number;
+    companyId?: number;
     expectedItemId?: number | null;
     rootId?: string;
     offset?: number;
@@ -200,15 +227,23 @@ async function writeRecord(directory: string, name: string, data: object) {
 
 export function useAgentLiveBridge(selected: RefObject<SnapshotTarget | null>) {
   const { modal } = App.useApp();
-  const inbox = useSettingsStore((state) => state.agentSnapshot?.directory);
-  const enabled = useSettingsStore(
-    (state) => state.agentSnapshot?.allowLiveAccess,
+  const external = useSettingsStore((s) =>
+    s.agentSnapshot?.allowLiveAccess === true ? s.agentSnapshot.directory : undefined,
   );
-
+  const internal = useSettingsStore((s) => s.assistantAccess === true);
+  const [privateInbox, setPrivateInbox] = useState<string>();
+  // Internal consent must never turn on access for an external MCP client.
+  useEffect(() => {
+    if (!internal || external || privateInbox) return;
+    void path.appDataDir()
+      .then((base) => path.join(base, 'assistant-inbox'))
+      .then(setPrivateInbox)
+      .catch(() => undefined);
+  }, [internal, external, privateInbox]);
+  const inbox = external || (internal ? privateInbox : undefined);
   useEffect(() => {
     if (
       !inbox ||
-      !enabled ||
       !('__TAURI__' in window || '__TAURI_INTERNALS__' in window)
     )
       return;
@@ -220,11 +255,12 @@ export function useAgentLiveBridge(selected: RefObject<SnapshotTarget | null>) {
     let cleanedAt = 0;
     const pending = new Map<string, PendingAgentConfirmation>();
     const active = () => {
-      const settings = useSettingsStore.getState().agentSnapshot;
+      const { agentSnapshot: settings, assistantAccess } = useSettingsStore.getState();
       return (
         !controller.signal.aborted &&
-        settings?.directory === inbox &&
-        settings.allowLiveAccess === true
+        (external
+          ? settings?.directory === inbox && settings.allowLiveAccess === true
+          : assistantAccess === true && !(settings?.allowLiveAccess && settings.directory))
       );
     };
 
@@ -358,7 +394,7 @@ export function useAgentLiveBridge(selected: RefObject<SnapshotTarget | null>) {
           await fs.createDir(directory, { recursive: true });
           await writeRecord(directory, 'session.json', {
             session,
-            liveActionProtocol: 4,
+            liveActionProtocol: 6,
             expiresAt: now + 8000,
           });
           heartbeatAt = now + 3000;
@@ -404,5 +440,5 @@ export function useAgentLiveBridge(selected: RefObject<SnapshotTarget | null>) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled, inbox, modal, selected]);
+  }, [external, inbox, modal, selected]);
 }

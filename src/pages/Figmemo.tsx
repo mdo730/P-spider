@@ -99,7 +99,7 @@ import { LocalThumb } from '../components/library/LocalThumb';
 import hpoiIcon from '../assets/platform-icons/hpoi.png';
 import { HpoiMatchPanel } from '../components/figmemo/HpoiMatchPanel';
 import { HpoiAgentReview } from '../components/figmemo/HpoiAgentReview';
-import { useAgentSnapshotContext } from '../hooks/useAgentSnapshotContext';
+import { useAgentProductArticle } from '../hooks/useAgentProductArticle';
 import { registerAgentFigmemoTarget } from '../services/agent-figmemo';
 import type { FigmemoHpoiState } from '../services/figmemo';
 import { MakerOption, MakerPicker } from '../components/figmemo/MakerPicker';
@@ -304,16 +304,7 @@ export const FigmemoPage: React.FC = () => {
     { path: string; name: string }[]
   >([]);
   const [detailLoading, setDetailLoading] = useState(false);
-  useAgentSnapshotContext('figmemo', 'article', {
-    view: selected ? 'detail' : 'list',
-    loading: detailLoading,
-    selected: selected ? {
-      id: selected.postId,
-      title: selected.title,
-      url: selected.link,
-      hpoi: selected.hpoi ? { id: selected.hpoi.itemId, name: selected.hpoi.nameCN } : undefined,
-    } : undefined,
-  });
+  useAgentProductArticle('figmemo', selected, detailLoading, detail?.contentHtml, parseFigmemoFields);
   const [saving, setSaving] = useState(false);
   const { openTextMenu, textMenu } = useTextSelectionMenu();
 

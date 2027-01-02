@@ -32,6 +32,7 @@ export const useSettingsStore = create(
       name: 'settings',
       version: CURRENT_SETTINGS_VERSION,
       storage: createTauriFileStorage(),
+      skipHydration: true,
       // 换机包只携带可移植的偏好，同版本的稀疏配置也要补齐本机默认值。
       merge: (saved, current) =>
         R.mergeDeepRight(current, (saved || {}) as Settings) as SettingsStore,

@@ -69,20 +69,30 @@ export async function getAccountInfo(
   });
   ensureResponse(res);
   const html = (res.body as string) || '';
-  const nameMatch = html.match(/"screen_name":"(.*?)"/);
+  const nameMatch = html.match(/"screen_name"\s*:\s*"([A-Za-z0-9_]+)"/);
   if (nameMatch === null) {
     // 常见原因：Cookie 已失效（X 返回登录/访客页），或请求没有经过可用代理（返回了重定向/拦截页）
     throw new Error(
       '未从 X 页面获取到账号信息：Cookie 可能已失效，或请求未经过可用代理（请检查代理 / 系统代理设置）',
     );
   }
-  const avatarMatch = html.match(/"profile_image_url_https":"(.*?)"/);
+  const avatarMatch = html.match(/"profile_image_url_https"\s*:\s*("(?:[^"\\]|\\.)*")/);
+  let avatar = '';
+  if (avatarMatch) {
+    // X 页面中的 URL 是 JSON 字符串，可能带转义斜杠。
+    try { avatar = JSON.parse(avatarMatch[1]); } catch { /* 再查个人资料 */ }
+  }
+  return { screenName: nameMatch[1], avatar };
+}
 
-  return {
-    screenName: nameMatch[1],
-    // 个别页面变体可能没有头像字段，不应因此判定登录失败
-    avatar: avatarMatch ? avatarMatch[1] : '',
-  };
+/** 首页未附头像或旧图片失效时，只查询一次本人资料。 */
+export async function getAccountAvatar(screenName: string): Promise<string> {
+  const resp = await requestUser(screenName, 1);
+  if (resp.status !== 200) return '';
+  const user = resp.body?.data?.user?.result;
+  const name = user?.core?.screen_name ?? user?.legacy?.screen_name;
+  if (typeof name !== 'string' || name.toLowerCase() !== screenName.toLowerCase()) return '';
+  return user?.avatar?.image_url || user?.legacy?.profile_image_url_https || '';
 }
 
 async function requestUser(screenName: string, maxRetry?: number) {

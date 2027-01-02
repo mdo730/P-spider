@@ -80,7 +80,9 @@ export interface Settings_V3 extends Settings_V2 {
     /** 新版真机启动引导是否已完成（false=首次启动自动播放；老用户迁移时置 true） */
     onboardingDone?: boolean;
   };
-  /** 用户选择的智能体快照收件目录，空值时复制到剪贴板。 */
+  /** 内置助手的本机授权，未选择时首次打开询问。 */
+  assistantAccess?: boolean;
+  /** 本机智能体收件目录，用于 MCP、图片想法和 HPOI 校正。 */
   agentSnapshot?: {
     directory?: string;
     allowLiveAccess?: boolean;

@@ -193,8 +193,18 @@ fn respond(request: Request, ticket: Arc<Ticket>, limiter: &Mutex<Limiter>,
                     }
                 }
             }
-            let size = response.content_length().and_then(|n| usize::try_from(n).ok());
-            let _ = request.respond(Response::new(StatusCode(status), headers, response, size, None));
+            // HEAD has no body, so reqwest's body length is zero even for a nonempty file.
+            let size = if head {
+                response.headers().get(header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<usize>().ok())
+            } else {
+                response.content_length().and_then(|n| usize::try_from(n).ok())
+            };
+            // tiny_http otherwise drops Content-Length at 32 KiB. Unknown lengths still stream chunked.
+            let outgoing = Response::new(StatusCode(status), headers, response, size, None)
+                .with_chunked_threshold(usize::MAX);
+            let _ = request.respond(outgoing);
         }
         Err(outcome) => {
             let code = outcome.status.filter(|code| (400..=599).contains(code)).unwrap_or(502);
@@ -353,14 +363,52 @@ mod tests {
     }
 
     #[test]
+    fn pawchive_transfer_preserves_known_and_unknown_lengths() {
+        let origin = Server::http("127.0.0.1:0").unwrap();
+        let relay = Server::http("127.0.0.1:0").unwrap();
+        let target = Url::parse(&format!("http://{}/asset", origin.server_addr().to_ip().unwrap())).unwrap();
+        let url = format!("http://{}/download", relay.server_addr().to_ip().unwrap());
+        let timeout = Duration::from_secs(3);
+        let origin_thread = thread::spawn(move || {
+            for threshold in [usize::MAX, usize::MAX, 1] {
+                let request = origin.recv_timeout(timeout).unwrap().unwrap();
+                request.respond(Response::from_data(vec![42u8; 65536])
+                    .with_chunked_threshold(threshold)).unwrap();
+            }
+        });
+        let relay_thread = thread::spawn(move || {
+            let gate = Mutex::new(Limiter { last_start: None, until_ms: 0 });
+            let expected_origin = target.origin();
+            let ticket = Arc::new(ticket(target));
+            for _ in 0..3 {
+                let request = relay.recv_timeout(timeout).unwrap().unwrap();
+                respond(request, ticket.clone(), &gate, Duration::ZERO, |url| url.origin() == expected_origin);
+            }
+        });
+        let client = client("").unwrap();
+        let head = client.head(&url).send().unwrap();
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "65536");
+        for length in [Some(65536), None] {
+            let output = client.get(&url).send().unwrap();
+            assert_eq!(output.content_length(), length);
+            assert_eq!(output.bytes().unwrap().as_ref(), vec![42u8; 65536]);
+        }
+        origin_thread.join().unwrap();
+        relay_thread.join().unwrap();
+    }
+
+    #[test]
     fn pawchive_transfer_passes_range_and_streams_response_through_loopback() {
         let origin = Server::http("127.0.0.1:0").unwrap();
         let address = origin.server_addr().to_ip().unwrap();
         let origin_thread = thread::spawn(move || {
             let req = origin.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
             assert!(req.headers().iter().any(|h| h.field.equiv("Range") && h.value.as_str() == "bytes=2-"));
-            let response = Response::from_data(b"cde".to_vec()).with_status_code(StatusCode(206))
-                .with_header(Header::from_bytes("Content-Range", "bytes 2-4/5").unwrap());
+            // A large range must keep its own length as well as the full resource size.
+            let response = Response::from_data(vec![7u8; 524288])
+                .with_chunked_threshold(usize::MAX)
+                .with_status_code(StatusCode(206))
+                .with_header(Header::from_bytes("Content-Range", "bytes 2-524289/524290").unwrap());
             req.respond(response).unwrap();
         });
         let relay = Server::http("127.0.0.1:0").unwrap();
@@ -375,8 +423,9 @@ mod tests {
         let output = client("").unwrap().get(format!("http://{}", loopback))
             .header(header::RANGE, "bytes=2-").send().unwrap();
         assert_eq!(output.status().as_u16(), 206);
-        assert_eq!(output.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 2-4/5");
-        assert_eq!(&output.bytes().unwrap()[..], b"cde");
+        assert_eq!(output.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 2-524289/524290");
+        assert_eq!(output.content_length(), Some(524288));
+        assert_eq!(output.bytes().unwrap().as_ref(), vec![7u8; 524288]);
         origin_thread.join().unwrap();
         relay_thread.join().unwrap();
     }

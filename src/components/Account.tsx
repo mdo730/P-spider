@@ -3,12 +3,12 @@ import React, { useEffect, useState } from 'react';
 import { useAppStateStore } from '../stores/app-state';
 import { getAccountInfo } from '../twitter/api';
 import { TwitterAccountInfo } from '../interfaces/TwitterAccountInfo';
-import { LogoutOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { LogoutOutlined, QuestionCircleOutlined, UserOutlined } from '@ant-design/icons';
 import FormItem from 'antd/es/form/FormItem';
 import { useForm } from 'antd/es/form/Form';
 import { parseCookie, stringifyCookie } from '../utils/cookie';
 import { useSettingsStore } from '../stores/settings';
-import { mediaProxyUrl } from '../utils/media-proxy';
+import { useAccountAvatar } from '../hooks/useAccountAvatar';
 import { getErrorMessage } from '../utils/error';
 import clsx from 'clsx';
 
@@ -22,6 +22,7 @@ export const Account: React.FC = () => {
   const [accountInfo, setAccountInfo] = useState<TwitterAccountInfo | null>(
     null,
   );
+  const avatar = useAccountAvatar(accountInfo);
   const [loading, setLoading] = useState(false);
   const [form] = useForm();
   const { message } = App.useApp();
@@ -178,13 +179,11 @@ export const Account: React.FC = () => {
               >
                 <Avatar
                   size={iconOnly ? 36 : 50}
-                  src={
-                    accountInfo.avatar
-                      ? mediaProxyUrl(accountInfo.avatar)
-                      : undefined
-                  }
+                  src={avatar}
                   alt="头像"
-                />
+                >
+                  <UserOutlined />
+                </Avatar>
               </a>
               {!iconOnly && (
                 <div className="text-white mt-1 font-bold">

@@ -56,4 +56,6 @@ export interface Subscription {
   status: SubscriptionStatus;
   /** 最近一次错误信息 */
   errorMessage?: string;
+  /** 仅忽略当前连续出现的同一错误，恢复成功或原因改变后失效。 */
+  ignoredError?: string;
 }

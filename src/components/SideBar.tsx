@@ -1,16 +1,14 @@
 import {
-  AppstoreOutlined,
+  MoreOutlined,
   BellOutlined,
   CompassOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState } from 'react';
-import { EXPLORATION_PAGES, MORE_PAGES, NEWS_PAGES } from '../constants/navigation';
+import { EXPLORATION_PAGES, FOOTER_PAGES, MORE_PAGES, NEWS_PAGES } from '../constants/navigation';
 import type { Route } from '../interfaces/Route';
 import { useRouteStore } from '../stores/route';
 import { useSettingsStore } from '../stores/settings';
-import { useSubscriptionStore } from '../stores/subscription';
 import { useUpdateStore } from '../stores/update';
 import {
   SIDEBAR_GRADIENT,
@@ -40,7 +38,8 @@ function NavigationItem({ label, icon, active, iconOnly, dot, onClick, expanded 
         aria-current={active ? 'page' : undefined}
         aria-expanded={expanded}
         aria-controls={expanded !== undefined ? 'sidebar-more-pages' : undefined}
-        title={iconOnly ? label : undefined}
+        title={dot ? label + ' · 有可用更新' : iconOnly ? label : undefined}
+        aria-description={dot ? '有可用更新' : undefined}
         onClick={onClick}
         className={clsx(
           'flex items-center rounded-md transition-colors focus-visible:outline focus-visible:outline-2',
@@ -66,9 +65,6 @@ export function SideBar({ routes }: { routes: Route[] }) {
   const pinned = useSettingsStore((state) => state.sidebar?.subscriptionPinned === true);
   const spectator = useSettingsStore((state) => state.app?.spectator === true);
   const hasUpdate = useUpdateStore((state) => state.hasUpdate);
-  const issues = useSubscriptionStore((state) =>
-    state.subscriptions.reduce((count, sub) => count + Number(sub.enabled && sub.status === 'error'), 0),
-  );
   const theme = useEffectiveTheme();
   const gradient = theme === 'dark'
     ? spectator ? SIDEBAR_GRADIENT_SPECTATOR_DARK : SIDEBAR_GRADIENT_DARK
@@ -123,17 +119,34 @@ export function SideBar({ routes }: { routes: Route[] }) {
       <nav data-guide="main-navigation" aria-label="页面导航" className="min-h-0 flex-1 overflow-y-auto">
         <ul className="space-y-1 py-4">
           {timeline && <NavigationItem label="动态" icon={timeline.icon} iconOnly={iconOnly} active={selected === 'timeline'} onClick={() => navigate(timeline)} />}
-          {issues > 0 && <NavigationItem label={'订阅异常 ' + issues} icon={<WarningOutlined />} iconOnly={iconOnly} onClick={() => useRouteStore.getState().openPanel('subscription', true)} />}
           {explore && <NavigationItem label="探索" icon={<CompassOutlined />} iconOnly={iconOnly} active={exploring} onClick={() => navigate(explore)} />}
           {news && <NavigationItem label="资讯" icon={news.icon} iconOnly={iconOnly} active={readingNews} onClick={() => navigate(news)} />}
           {library && <NavigationItem label="本地库" icon={library.icon} iconOnly={iconOnly} active={selected === library.id} onClick={() => navigate(library)} />}
           {pinned && <NavigationItem label="订阅管理" icon={<BellOutlined />} iconOnly={iconOnly} active={selected === 'subscription'} onClick={() => useRouteStore.getState().openPanel('subscription')} />}
-          <NavigationItem label="更多功能" icon={<AppstoreOutlined />} iconOnly={iconOnly} active={inMore} expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)} />
+          {more.length > 0 && <NavigationItem label="更多功能" icon={<MoreOutlined rotate={90} />} iconOnly={iconOnly} active={inMore && !moreOpen} expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)} />}
         </ul>
         <ul id="sidebar-more-pages" hidden={!moreOpen} className={clsx('space-y-1 pb-3', !iconOnly && 'pl-3')}>
           {more.map((route) => (
-            <NavigationItem key={route.id} label={route.name} icon={route.icon} iconOnly={iconOnly} active={selected === route.id} dot={route.id === 'about' && hasUpdate} onClick={() => navigate(route)} />
+            <NavigationItem key={route.id} label={route.name} icon={route.icon} iconOnly={iconOnly} active={selected === route.id} onClick={() => navigate(route)} />
           ))}
+        </ul>
+      </nav>
+      <nav aria-label="侧栏底部" className="shrink-0">
+        <ul className="space-y-1 pb-3 pt-1">
+          {FOOTER_PAGES.map((id) => {
+            const route = routes.find((item) => item.id === id);
+            return route && (
+              <NavigationItem
+                key={id}
+                label={route.name}
+                icon={route.icon}
+                iconOnly={iconOnly}
+                active={selected === id}
+                dot={id === 'about' && hasUpdate}
+                onClick={() => navigate(route)}
+              />
+            );
+          })}
         </ul>
       </nav>
     </aside>

@@ -6,7 +6,7 @@
     "distDir": "../dist"
   },
   "package": {
-    "productName": "P-Spider Navigation Test",
+    "productName": "P-Spider",
     "version": "../package.json"
   },
   "tauri": {
@@ -67,7 +67,7 @@
       "targets": [
         "nsis"
       ],
-      "identifier": "p-spider-navigation-test",
+      "identifier": "p-spider",
       "icon": [
         "icons/32x32.png",
         "icons/128x128.png",
@@ -92,7 +92,7 @@
       {
         "fullscreen": false,
         "resizable": true,
-        "title": "P-Spider 2.0 导航测试版",
+        "title": "P-Spider 2.0 升级验证版",
         "width": 1280,
         "height": 920,
         "minWidth": 800,

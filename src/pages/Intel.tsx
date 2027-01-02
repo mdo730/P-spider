@@ -176,6 +176,7 @@ interface IntelRelated {
 }
 /** Intel 内部导航栈的视图描述（供「返回」用） */
 type IntelView =
+  | { kind: 'list' }
   | { kind: 'detail'; item: HpoiIntel }
   | { kind: 'entity'; type: HpoiEntityType; id: number; name: string }
   | { kind: 'album'; item: HpoiAlbum }
@@ -986,6 +987,10 @@ function dedupeAlbums(arr: HpoiAlbum[]): HpoiAlbum[] {
   return out;
 }
 
+function fetchProducts(fid: number, category: number, order: HpoiOrder, page: number) {
+  return fetchCompanyProducts(fid, { category, order, page, pageSize: 24 });
+}
+
 export const IntelPage: React.FC = () => {
   const { message } = App.useApp();
   const siteCacheVersion = useSiteCacheStore((s) => s.version);
@@ -1054,6 +1059,22 @@ export const IntelPage: React.FC = () => {
   const detailLoading = article?.loading ?? false;
   const detailViewport = useRef<HTMLDivElement>(null);
   const navStackRef = useRef<IntelView[]>(article?.history ?? []);
+  const entityRequest = useRef(0);
+  const productRequest = useRef(0);
+
+  const isCurrentEntity = useCallback((request: number) => {
+    const { route, pendingArticle, pendingHpoiCompany } = useRouteStore.getState();
+    return (
+      request === entityRequest.current &&
+      route?.id === 'intel' &&
+      !pendingHpoiCompany &&
+      pendingArticle?.page !== 'intel'
+    );
+  }, []);
+
+  useLayoutEffect(() => () => {
+    entityRequest.current++;
+  }, []);
 
   useLayoutEffect(() => {
     if (detail && detailViewport.current) {
@@ -1114,6 +1135,7 @@ export const IntelPage: React.FC = () => {
   const openItem = useCallback(
     async (item: HpoiIntel, push = true) => {
       if (push) navRef.current.pushCurrent();
+      entityRequest.current++;
       setAlbumSel(null);
       setEntity(null);
       setRelated(null);
@@ -1235,7 +1257,7 @@ export const IntelPage: React.FC = () => {
   const [related, setRelated] = useState<IntelRelated | null>(null);
   // 内部导航栈（返回用）
   const navRef = useRef<{
-    pushCurrent: () => void;
+    pushCurrent: (includeList?: boolean) => void;
     restore: (v: IntelView) => void;
   }>({ pushCurrent: () => undefined, restore: () => undefined });
 
@@ -1252,29 +1274,25 @@ export const IntelPage: React.FC = () => {
   const [seriesCards, setSeriesCards] = useState<HpoiSeriesCard[]>([]);
   const [seriesLoading, setSeriesLoading] = useState(false);
 
-  const fetchProducts = (
-    fid: number,
-    category: number,
-    order: HpoiOrder,
-    page: number,
-  ) => fetchCompanyProducts(fid, { category, order, page, pageSize: 24 });
-
-  const openEntity = async (
+  const openEntity = useCallback(async (
     type: HpoiEntityType,
     id: number,
     name: string,
     push = true,
   ) => {
-    if (push) navRef.current.pushCurrent();
+    const request = ++entityRequest.current;
+    if (push) navRef.current.pushCurrent(type === 'company');
     clearIntelArticle();
     setAlbumSel(null);
     setRelated(null);
     setEntity({ type, id, name });
     setEntityTab('products');
     setEntityCards([]);
+    setCompanyFilterId(0);
     setProducts([]);
     setProductPage(0);
     setSeriesCards([]);
+    setSeriesLoading(type === 'company');
     setEntityLocal(null);
     setEntityLocalCat('');
     setEntityLocalOrder('hits');
@@ -1289,54 +1307,60 @@ export const IntelPage: React.FC = () => {
     setEntityLoading(true);
     try {
       if (await ensureHpoiIndexLoaded()) {
-        setEntityLocal(await listHpoiHobbiesByRef(type, id));
+        if (!isCurrentEntity(request)) return;
+        const local = await listHpoiHobbiesByRef(type, id);
+        if (!isCurrentEntity(request)) return;
+        setEntityLocal(local);
         setEntityLoading(false);
         setProductsLoading(false);
         if (type === 'company') {
-          setSeriesLoading(true);
-          fetchCompanySeries(id)
-            .catch(() => [] as HpoiSeriesCard[])
-            .then((s) => setSeriesCards(s))
-            .finally(() => setSeriesLoading(false));
+          const series = await fetchCompanySeries(id).catch(() => []);
+          if (!isCurrentEntity(request)) return;
+          setSeriesCards(series);
+          setSeriesLoading(false);
         }
         return;
       }
     } catch {
       // 索引损坏 → 回退在线
     }
-    setEntityLoading(false);
+    if (!isCurrentEntity(request)) return;
 
     // 在线兜底（未安装离线索引）
     if (type !== 'company') {
-      setEntityLoading(true);
       try {
-        setEntityCards(await fetchEntityHobbies(type, id));
+        const cards = await fetchEntityHobbies(type, id);
+        if (isCurrentEntity(request)) setEntityCards(cards);
       } catch (err: unknown) {
-        message.error(getErrorMessage(err) || '加载实体页失败');
+        if (isCurrentEntity(request)) message.error(getErrorMessage(err) || '加载实体页失败');
       } finally {
-        setEntityLoading(false);
+        if (isCurrentEntity(request)) setEntityLoading(false);
       }
       return;
     }
-    setProductsLoading(true);
-    setSeriesLoading(true);
+    setEntityLoading(false);
+    let filterId = 0;
     try {
-      const fid = await resolveCompanyFilterId(id);
-      setCompanyFilterId(fid);
+      filterId = await resolveCompanyFilterId(id);
+      if (!isCurrentEntity(request)) return;
       const [prods, series] = await Promise.all([
-        fetchProducts(fid, productCategory, productOrder, 1),
-        fetchCompanySeries(id).catch(() => [] as HpoiSeriesCard[]),
+        fetchProducts(filterId, productCategory, productOrder, 1),
+        fetchCompanySeries(id).catch(() => []),
       ]);
+      if (!isCurrentEntity(request)) return;
       setProducts(prods);
       setProductPage(1);
       setSeriesCards(series);
     } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '加载厂商页失败');
+      if (isCurrentEntity(request)) message.error(getErrorMessage(err) || '加载厂商页失败');
     } finally {
-      setProductsLoading(false);
-      setSeriesLoading(false);
+      if (isCurrentEntity(request)) {
+        setCompanyFilterId(filterId);
+        setProductsLoading(false);
+        setSeriesLoading(false);
+      }
     }
-  };
+  }, [isCurrentEntity, message, productCategory, productOrder]);
 
   // 本地种子：分类（带计数）
   const entityLocalCats = useMemo(() => {
@@ -1495,6 +1519,9 @@ export const IntelPage: React.FC = () => {
 
   const loadMoreProducts = async () => {
     if (!companyFilterId || productsLoading) return;
+    const entityLoad = entityRequest.current;
+    const productsLoad = ++productRequest.current;
+    const isCurrent = () => isCurrentEntity(entityLoad) && productsLoad === productRequest.current;
     setProductsLoading(true);
     try {
       const next = productPage + 1;
@@ -1504,6 +1531,7 @@ export const IntelPage: React.FC = () => {
         productOrder,
         next,
       );
+      if (!isCurrent()) return;
       setProducts((prev) => {
         const seen = new Set(prev.map((p) => p.itemId));
         const merged = [...prev];
@@ -1518,22 +1546,27 @@ export const IntelPage: React.FC = () => {
       setProductPage(next);
       if (list.length === 0) message.info('没有更多了');
     } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '加载更多失败');
+      if (isCurrent()) message.error(getErrorMessage(err) || '加载更多失败');
     } finally {
-      setProductsLoading(false);
+      if (isCurrent()) setProductsLoading(false);
     }
   };
 
   const reloadProducts = async (category: number, order: HpoiOrder) => {
     if (!companyFilterId) return;
+    const entityLoad = entityRequest.current;
+    const productsLoad = ++productRequest.current;
+    const isCurrent = () => isCurrentEntity(entityLoad) && productsLoad === productRequest.current;
     setProductsLoading(true);
     try {
-      setProducts(await fetchProducts(companyFilterId, category, order, 1));
+      const list = await fetchProducts(companyFilterId, category, order, 1);
+      if (!isCurrent()) return;
+      setProducts(list);
       setProductPage(1);
     } catch (err: unknown) {
-      message.error(getErrorMessage(err) || '加载产品失败');
+      if (isCurrent()) message.error(getErrorMessage(err) || '加载产品失败');
     } finally {
-      setProductsLoading(false);
+      if (isCurrent()) setProductsLoading(false);
     }
   };
 
@@ -1625,6 +1658,8 @@ export const IntelPage: React.FC = () => {
   const openHit = (h: HpoiSearchHit) => {
     if (h.kind === 'hobby') {
       openCard({ itemId: h.id, name: h.name, cover: h.cover });
+    } else if (h.kind === 'company') {
+      useRouteStore.getState().openHpoiCompany(h);
     } else {
       void openEntity(h.kind, h.id, h.name);
     }
@@ -1632,6 +1667,7 @@ export const IntelPage: React.FC = () => {
 
   const openAlbum = async (album: HpoiAlbum, push = true) => {
     if (push) navRef.current.pushCurrent();
+    entityRequest.current++;
     clearIntelArticle();
     setEntity(null);
     setRelated(null);
@@ -1666,14 +1702,16 @@ export const IntelPage: React.FC = () => {
     return null;
   };
   const clearViews = () => {
+    entityRequest.current++;
     clearIntelArticle();
     setAlbumSel(null);
     setEntity(null);
     setRelated(null);
   };
-  const pushCurrent = () => {
-    const v = currentView();
-    if (v) navStackRef.current.push(v);
+  const pushCurrent = (includeList = false) => {
+    const view = currentView();
+    if (view) navStackRef.current.push(view);
+    else if (includeList) navStackRef.current.push({ kind: 'list' });
   };
   const restore = (v: IntelView) => {
     clearViews();
@@ -1697,6 +1735,7 @@ export const IntelPage: React.FC = () => {
       return;
     }
     pushCurrent();
+    entityRequest.current++;
     clearIntelArticle();
     setAlbumSel(null);
     setEntity(null);
@@ -1718,6 +1757,7 @@ export const IntelPage: React.FC = () => {
     }
     const prev = useRouteStore.getState().popHistory();
     if (prev) {
+      if (prev.page === 'intel') clearViews();
       if (prev.postId) {
         useRouteStore.getState().openArticle(prev.page, prev.postId, null);
         return;
@@ -1729,10 +1769,29 @@ export const IntelPage: React.FC = () => {
     clearViews();
   };
 
+  const pendingHpoiCompany = useRouteStore((s) => s.pendingHpoiCompany);
+  useEffect(() => {
+    if (!pendingHpoiCompany) return;
+    const { id, name, origin, fromIntel } = pendingHpoiCompany;
+    const currentPostId = selected ? String(selected.itemId) : undefined;
+    const useIntelHistory = fromIntel &&
+      (!origin || (origin.page === 'intel' && origin.postId === currentPostId));
+    if (!useRouteStore.getState().consumeHpoiCompany(pendingHpoiCompany, useIntelHistory)) return;
+    if (!useIntelHistory) navStackRef.current = [];
+    const sameCompany = entity?.type === 'company' && entity.id === id;
+    void openEntity('company', id, name, useIntelHistory && !sameCompany);
+  }, [entity, openEntity, pendingHpoiCompany, selected]);
+
   // 响应时间流「查看正文」：pendingArticle.page === 'intel'
   const pendingArticle = useRouteStore((s) => s.pendingArticle);
   useEffect(() => {
-    if (!pendingArticle || pendingArticle.page !== 'intel') return;
+    const routeState = useRouteStore.getState();
+    if (
+      !pendingArticle ||
+      pendingArticle.page !== 'intel' ||
+      routeState.route?.id !== 'intel' ||
+      routeState.pendingArticle !== pendingArticle
+    ) return;
     const itemId = Number(pendingArticle.postId);
     if (!itemId) return;
     useRouteStore.getState().clearPendingArticle();
@@ -1798,7 +1857,10 @@ export const IntelPage: React.FC = () => {
               onOpenAlbum={(a) =>
                 void openAlbum({ itemId: a.id, name: a.name } as HpoiAlbum)
               }
-              onOpenRef={(r) => void openEntity(r.type, r.id, r.name)}
+              onOpenRef={(r) => {
+                if (r.type === 'company') useRouteStore.getState().openHpoiCompany(r);
+                else void openEntity(r.type, r.id, r.name);
+              }}
               onOpenRelated={openRelated}
             />
           )}
@@ -2040,7 +2102,11 @@ export const IntelPage: React.FC = () => {
   if (entity) {
     return (
       <div className="flex flex-col h-screen">
-        <div className="flex items-center gap-2 pt-6 pb-3">
+        <div
+          className="flex items-center gap-2 pt-6 pb-3"
+          data-hpoi-entity-type={entity.type}
+          data-hpoi-entity-id={entity.id}
+        >
           <Button icon={<ArrowLeftOutlined />} onClick={goBack}>
             返回
           </Button>
@@ -2175,6 +2241,7 @@ export const IntelPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 pb-3">
               <Select
                 value={productCategory}
+                disabled={!companyFilterId}
                 options={CATEGORY_OPTIONS}
                 style={{ width: 140 }}
                 onChange={(v) => {
@@ -2184,6 +2251,7 @@ export const IntelPage: React.FC = () => {
               />
               <Segmented
                 value={productOrder}
+                disabled={!companyFilterId}
                 onChange={(v) => {
                   const o = v as HpoiOrder;
                   setProductOrder(o);

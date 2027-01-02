@@ -27,6 +27,11 @@ export interface FeedMedia {
 }
 
 export interface FeedItem {
+  views?: number;
+  likes?: number;
+  bookmarks?: number;
+  measuredAt?: number;
+  imageCount?: number;
   /** 推文/帖子 id（去重键） */
   id: string;
   source: FeedSource;
@@ -96,8 +101,14 @@ export function platformPostToFeedItem(
       thumbUrl: m.thumbUrl,
     });
   }
+  const count = (value?: number) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   return {
     id: post.id,
+    views: count(post.views),
+    likes: count(post.likes),
+    bookmarks: count(post.bookmarks),
+    measuredAt: Date.now(),
     source,
     url: post.postUrl || '',
     time: post.publishedAt
@@ -170,8 +181,9 @@ function scheduleFlush(): void {
  */
 async function doWriteFeed(fresh: FeedItem[]): Promise<void> {
   const list = await ensureLoaded();
-  const byId = new Map(list.map((it) => [it.id, it]));
-  for (const it of fresh) byId.set(it.id, it);
+  const key = (item: FeedItem) => item.source + ':' + item.id;
+  const byId = new Map(list.map((it) => [key(it), it]));
+  for (const it of fresh) byId.set(key(it), it);
   cache = prune([...byId.values()]);
   scheduleFlush();
 }
@@ -190,6 +202,21 @@ export function writeFeedItems(items: FeedItem[]): Promise<void> {
       log().warn('writeFeedItems failed', err);
     });
   return writeQueue;
+}
+
+// 只在当前保留窗口内找同一 X 账号的原创图片。用于站点列表回退后找回尚未处理的帖子。
+// 仅使用明确的 X 图片地址，不能把导入的任意缓存 URL 交给下载引擎。
+export function cachedTwitterPhotosSince(userId: string, baseline: string): FeedItem[] {
+  if (!userId || !cache || !/^\d+$/.test(baseline)) return [];
+  const start = Date.now() - keepDays() * DAY_MS;
+  const after = BigInt(baseline);
+  return cache.filter((item) =>
+    item.source === 'twitter' && item.userId === userId &&
+    /^\d{1,20}$/.test(item.id) && BigInt(item.id) > after &&
+    new Date(item.time).getTime() >= start &&
+    Array.isArray(item.medias) && item.medias.length > 0 &&
+    item.medias.every((m) => m?.type === MediaType.Photo && /^https:\/\/pbs\.twimg\.com\/media\//.test(m.url)),
+  );
 }
 
 /** 近 N 天的 feed 条目（时间流用；新→旧） */

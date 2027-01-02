@@ -21,7 +21,12 @@ try {
         Pop-Location
     }
 
-    $name = 'P-Spider-2.0-Navigation-Test-r8'
+    $config = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Encoding UTF8 -Raw | ConvertFrom-Json
+    $name = if ($config.tauri.bundle.identifier -eq 'p-spider') {
+        'P-Spider-2.0-Upgrade-Check-r8'
+    } else {
+        'P-Spider-2.0-Navigation-Test-r8'
+    }
     $out = Join-Path $PWD.Path "p-spider-packed/$name-$(Get-Date -Format yyyyMMdd-HHmmss)"
     New-Item -Path "$out/resources" -ItemType Directory | Out-Null
     Copy-Item -LiteralPath "$target/release/p-spider.exe" -Destination "$out/$name.exe"
